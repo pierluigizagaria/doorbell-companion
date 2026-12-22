@@ -39,7 +39,7 @@ class MainActivity : FlutterActivity() {
         pushReady = HomeAssistantAuth.isPushSynced(this)
         if (HomeAssistantAuth.isPendingDisconnect(this)) {
             pushReady = false
-            pushError = "Run Disconnect again to finish signing out of Home Assistant"
+            pushError = getString(R.string.push_finish_disconnect)
         }
     }
 
@@ -75,7 +75,7 @@ class MainActivity : FlutterActivity() {
                 main.post {
                     if (!isDestroyed) {
                         pushReady = false
-                        pushError = e.message ?: "Could not register for doorbell calls"
+                        pushError = e.message ?: getString(R.string.push_register_failed)
                         pushStatusToFlutter()
                     }
                 }
@@ -92,7 +92,7 @@ class MainActivity : FlutterActivity() {
             .addOnFailureListener { e ->
                 Log.w("DoorbellCompanion", "FCM token fetch failed: ${e.message}")
                 if (HomeAssistantAuth.isConfigured(this) && !pushReady) {
-                    pushError = e.message ?: "Could not get push token"
+                    pushError = e.message ?: getString(R.string.push_token_failed)
                     pushStatusToFlutter()
                 }
             }
@@ -158,9 +158,9 @@ class MainActivity : FlutterActivity() {
                             main.post {
                                 if (!isDestroyed) {
                                     pushReady = false
-                                    pushError = e.message ?: "Could not refresh"
+                                    pushError = e.message ?: getString(R.string.refresh_failed)
                                     pushStatusToFlutter()
-                                    result.error("REFRESH_FAILED", e.message ?: "Could not refresh", null)
+                                    result.error("REFRESH_FAILED", e.message ?: getString(R.string.refresh_failed), null)
                                 }
                             }
                         }
@@ -226,7 +226,7 @@ class MainActivity : FlutterActivity() {
                                 if (!isDestroyed) {
                                     if (HomeAssistantAuth.isPendingDisconnect(this)) {
                                         pushReady = false
-                                        pushError = "Run Disconnect again to finish signing out of Home Assistant"
+                                        pushError = getString(R.string.push_finish_disconnect)
                                         pushStatusToFlutter()
                                     }
                                     result.error("DISCONNECT_FAILED", e.message ?: "Could not disconnect", null)
@@ -523,7 +523,7 @@ class MainActivity : FlutterActivity() {
         if (!valid) {
             cancelPendingOAuth()
             startMdnsDiscovery()
-            channel?.invokeMethod("onOAuthError", "Sign-in expired. Please try again.")
+            channel?.invokeMethod("onOAuthError", getString(R.string.sign_in_expired))
             return
         }
         completeOAuthCode(uri!!.getQueryParameter("code"), url!!, verifier!!)
@@ -532,10 +532,10 @@ class MainActivity : FlutterActivity() {
     private fun completeOAuthCode(code: String?, baseUrl: String, verifier: String) {
         cancelPendingOAuth()
         if (code.isNullOrBlank()) {
-            channel?.invokeMethod("onOAuthError", "Sign-in was cancelled")
+            channel?.invokeMethod("onOAuthError", getString(R.string.sign_in_cancelled))
             return
         }
-        channel?.invokeMethod("onOAuthProgress", "Discovering doorbells & setting up notifications…")
+        channel?.invokeMethod("onOAuthProgress", getString(R.string.sign_in_setting_up))
         val knownInternalUrl = discoveredInternalUrls[baseUrl]
         syncExecutor.execute {
             try {
@@ -566,7 +566,7 @@ class MainActivity : FlutterActivity() {
             } catch (e: Exception) {
                 main.post {
                     if (!isDestroyed) {
-                        channel?.invokeMethod("onOAuthError", e.message ?: "Connection failed")
+                        channel?.invokeMethod("onOAuthError", e.message ?: getString(R.string.connection_failed))
                     }
                 }
             }

@@ -1,0 +1,149 @@
+{
+  "@@locale": "en",
+  "connectionFailed": "Connection failed",
+  "signingIn": "Signing in to Home Assistant…",
+  "invalidUrl": "Invalid URL",
+  "couldNotUpdateDoorbell": "Could not update the doorbell",
+  "couldNotSaveActionSettings": "Could not save the action settings",
+  "couldNotUpdateActions": "Could not update the actions",
+  "couldNotUpdateVideoSettings": "Could not update video settings",
+  "couldNotRefreshDoorbells": "Could not refresh doorbells",
+  "couldNotDisconnect": "Could not disconnect",
+  "couldNotOpenCamera": "Could not open the camera",
+  "couldNotSendTestRing": "Could not send the test ring",
+  "refreshPreviews": "Refresh previews",
+  "doorbells": "Doorbells",
+  "settings": "Settings",
+  "cancel": "Cancel",
+  "connectIntro": "Connect Home Assistant to get incoming calls with live video when someone rings.",
+  "couldNotConnect": "Could not connect",
+  "onYourNetwork": "On your network",
+  "lookingForHomeAssistant": "Looking for Home Assistant…",
+  "notAtHome": "Not at home? Enter your URL below.",
+  "enterUrl": "Enter a URL",
+  "signIn": "Sign in",
+  "settingUpCalls": "Setting up calls…",
+  "callsPaused": "Calls paused",
+  "allowNotifications": "Allow notifications",
+  "allowNotificationsMessage": "Needed to ring this phone when someone is at the door.",
+  "seeWhoIsAtTheDoor": "See who is at the door",
+  "snapshotPermissionMessage": "Allow notifications to get a camera snapshot when the doorbell rings.",
+  "allowFullScreenCalls": "Allow full-screen calls",
+  "fullScreenMessage": "Needed to show the call over your lock screen.",
+  "callRegistrationFailed": "Call registration failed",
+  "registeringForCalls": "Registering for calls…",
+  "waitingForPush": "Waiting for push registration.",
+  "noDoorbellsFound": "No doorbells found",
+  "noDoorbellsOn": "No doorbells turned on",
+  "pullToSearchAgain": "Pull down to search Home Assistant again",
+  "turnOneOn": "Turn one on in Settings to test it here",
+  "viewLive": "View live",
+  "testRing": "Test ring",
+  "sending": "Sending…",
+  "loadingPreview": "Loading preview…",
+  "previewUnavailable": "Preview unavailable",
+  "defaultIcon": "Default",
+  "save": "Save",
+  "searchActions": "Search name or entity ID",
+  "noActionEntities": "No lock, cover, light, switch, button, script or automation entities found in Home Assistant. Pull down on the home screen to refresh.",
+  "noMatchingEntities": "No matching entities",
+  "onAllDoorbells": "On all doorbells",
+  "notFoundInHa": "Not found in Home Assistant",
+  "additionalCallActions": "Additional call actions",
+  "chooseIcon": "Choose icon",
+  "enableOrDisable": "Enable or disable",
+  "notFoundInHaInline": "not found in Home Assistant",
+  "alsoOnAllDoorbells": "also on all doorbells",
+  "allowOnLockScreen": "Allow on lock screen",
+  "allowOnLockScreenSubtitle": "Otherwise the phone must be unlocked first. Applies to every doorbell.",
+  "addAction": "Add action",
+  "disconnectTitle": "Disconnect Home Assistant?",
+  "disconnectMessage": "This removes this phone’s doorbell subscriptions and Mobile App registration from Home Assistant and revokes its sign-in session. The shared automation stays active for other phones.",
+  "disconnect": "Disconnect",
+  "cleanupFailedTitle": "Could not clean up Home Assistant",
+  "disconnectThisPhone": "Disconnect this phone",
+  "syncWithHa": "Sync with Home Assistant",
+  "doorbellsSynced": "Doorbells synced with Home Assistant",
+  "tapRefreshToScan": "Tap refresh to scan Home Assistant again",
+  "chooseDoorbells": "Choose which doorbells ring this phone.",
+  "actionsForAllDoorbells": "Actions for all doorbells",
+  "allDoorbells": "All doorbells",
+  "tapDoorbellToEdit": "Tap a doorbell to edit its call actions.",
+  "followMotion": "Follow motion",
+  "followMotionSubtitle": "Keep nearby movement in view when video fills the screen.",
+  "ringtone": "Ringtone",
+  "ringtoneHelp": "Opens Android settings. Change Sound to pick the ringtone, or choose Silent to only vibrate.",
+  "notifications": "Notifications",
+  "fullScreenLockScreenCalls": "Full-screen lock screen calls",
+  "snapshotNotifications": "Snapshot notifications",
+  "microphoneForTalkback": "Microphone for talkback",
+  "connectedTo": "Connected to",
+  "openHomeAssistant": "Open Home Assistant",
+  "disconnecting": "Disconnecting…",
+  "allowed": "Allowed",
+  "notAllowed": "Not allowed · tap to allow",
+  "ringIn": "Ring in {seconds}s",
+  "@ringIn": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "previewUpdatedAt": "Updated at {time}",
+  "@previewUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "previewRefreshFailed": "Refresh failed · Last updated at {time}",
+  "@previewRefreshFailed": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "iconFor": "Icon for {name}",
+  "@iconFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "actionsFor": "Actions for {name}",
+  "@actionsFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "selectedCount": "Selected ({count})",
+  "@selectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cleanupFailedMessage": "{error}\n\nYou can still disconnect this phone locally. If Home Assistant is still running, remove this phone’s Mobile App integration there.",
+  "@cleanupFailedMessage": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "ringThisPhoneFor": "Ring this phone for {name}",
+  "@ringThisPhoneFor": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  }
+}

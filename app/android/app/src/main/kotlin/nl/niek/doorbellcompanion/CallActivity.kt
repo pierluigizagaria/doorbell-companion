@@ -189,6 +189,8 @@ class CallActivity : Activity() {
 
     private var cameraStatus = ""
     private var cameraLive = false
+    /** How the answered call sounds, as reported by the camera connection. */
+    private var audioMode: String? = null
 
     private fun setStatus(text: String, live: Boolean = false) {
         cameraStatus = text
@@ -197,9 +199,19 @@ class CallActivity : Activity() {
     }
 
     private fun showStatus() {
+        // The pill only appears when something needs attention: video still loading or failing,
+        // audio paused, or an answered call where you cannot talk. Live video with two-way audio
+        // needs no label.
         val waiting = answered && cameraLive && !focus.audible
-        subtitle.text = if (waiting) "Live · Audio paused" else cameraStatus
-        liveDot.setColor(if (cameraLive && !waiting) Color.parseColor("#34C759") else Color.parseColor("#FFB627"))
+        val notice = when {
+            !cameraLive -> cameraStatus
+            waiting -> "Audio paused"
+            answered && audioMode != "Two-way audio" -> audioMode.orEmpty()
+            else -> ""
+        }
+        subtitle.text = notice
+        subtitle.visibility = if (notice.isEmpty()) View.GONE else View.VISIBLE
+        liveDot.setColor(Color.parseColor("#FFB627"))
     }
 
     private fun applyScalingMode() {
@@ -749,6 +761,7 @@ class CallActivity : Activity() {
         snapshotView.animate().cancel()
         snapshotView.alpha = 1f
         firstFrameRendered = false
+        audioMode = null
         updateMotion()
         val previous = haRemote
         if (!answered) focus.stop()
@@ -829,7 +842,7 @@ class CallActivity : Activity() {
                     }.start()
                 }
                 updateMotion()
-                setStatus(String.format("Live · %.1f s", ms / 1000.0), live = true)
+                setStatus("", live = true)
             }
         }, 0f)
         rendererInitialized = true
@@ -854,11 +867,14 @@ class CallActivity : Activity() {
                 }
             },
             statusListener = { message ->
+                val connected = connection.isConnected
                 runOnUiThread {
-                    val connected = message.startsWith("Connected")
-                    // Before answering, keep the "Live" label once video is up; still surface errors.
-                    if (isCurrent() && (!firstFrameRendered || answered || !connected)) {
-                        setStatus(message, live = connected)
+                    if (!isCurrent()) return@runOnUiThread
+                    if (connected) {
+                        audioMode = message
+                        showStatus()
+                    } else {
+                        setStatus(message)
                     }
                 }
             },
@@ -1111,6 +1127,7 @@ class CallActivity : Activity() {
         HomeAssistantPrewarm.cancel()
         if (!answered) timing?.mark("answered")
         answered = true
+        showStatus()
         // A new notification's Answer can reuse this activity after focus loss.
         // A restored activity must preserve the user's pending Retry audio instead.
         if (retryNeeded) updateAudioControls() else startAnsweredAudio()

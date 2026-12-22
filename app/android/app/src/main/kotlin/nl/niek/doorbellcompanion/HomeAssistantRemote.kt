@@ -242,9 +242,14 @@ class HomeAssistantRemote(
 
     data class Failure(val message: String, val retryable: Boolean, val requiresSignIn: Boolean)
 
-    private fun reportStatus(msg: String) {
+    /** Whether the last status was a connected call, whatever language the status is in. */
+    @Volatile var isConnected = false
+        private set
+
+    private fun reportStatus(msg: String, connected: Boolean = false) {
         if (failure != null) return
         latestStatus = msg
+        isConnected = connected
         status(msg)
     }
 
@@ -888,17 +893,17 @@ class HomeAssistantRemote(
         val haTwoWay = HomeAssistantAuth.supportsTwoWayAudio(context, cameraEntityId)
         if (!haTwoWay || !serverAcceptsMic) {
             setMicAttached(false)
-            reportStatus("Connected • Live audio (1-way)")
+            reportStatus("Listen only", connected = true)
             return
         }
         if (!microphoneAllowed) {
             setMicAttached(false)
-            reportStatus("Connected • Live audio (mic off)")
+            reportStatus("Microphone off", connected = true)
             return
         }
         if (localAudio != null) {
             setMicAttached(true)
-            reportStatus("Connected • Two-way audio")
+            reportStatus("Two-way audio", connected = true)
             return
         }
         try {
@@ -916,11 +921,11 @@ class HomeAssistantRemote(
             }
             setMicAttached(attached)
             Log.i("DoorbellCompanion", "HA talkback microphone attached: $attached")
-            reportStatus(if (attached) "Connected • Two-way audio" else "Connected • Live audio (1-way)")
+            reportStatus(if (attached) "Two-way audio" else "Listen only", connected = true)
         } catch (e: Exception) {
             Log.w("DoorbellCompanion", "HA microphone attach failed: ${e.javaClass.simpleName}")
             setMicAttached(false)
-            reportStatus("Connected • Live audio")
+            reportStatus("Audio on", connected = true)
         }
     }
 

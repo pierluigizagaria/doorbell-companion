@@ -911,28 +911,28 @@ class _OnboardingBody extends StatelessWidget {
   }
 }
 
+/// Shown only while this phone cannot ring yet; a phone that is ready needs no banner.
 class _CallStatus extends StatelessWidget {
   const _CallStatus(this.status);
 
   final AppStatus status;
 
+  static bool ready(AppStatus status) => status.pushReady && status.notificationsGranted;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final ready = status.pushReady && status.notificationsGranted;
     final settingUp = !status.pushReady && status.pushError == null && status.notificationsGranted;
-    final message = settingUp ? 'Setting up calls…' : 'Calls paused';
-    final color = ready ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant;
+    final color = theme.colorScheme.onSurfaceVariant;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
       child: Row(
         children: [
-          Icon(ready ? Icons.notifications_active_outlined : Icons.notifications_paused_outlined,
-              size: 20, color: color),
+          Icon(Icons.notifications_paused_outlined, size: 20, color: color),
           const SizedBox(width: 8),
           Flexible(
             child: Text(
-              ready ? 'Ready for calls' : message,
+              settingUp ? 'Setting up calls…' : 'Calls paused',
               style: theme.textTheme.titleSmall?.copyWith(color: color),
             ),
           ),
@@ -966,7 +966,7 @@ class _ConnectedBody extends StatelessWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
-          if (enabled.isNotEmpty) _CallStatus(st),
+          if (enabled.isNotEmpty && !_CallStatus.ready(st)) _CallStatus(st),
           if (!st.notificationsGranted) ...[
             _Banner(
               icon: Icons.notifications_off_outlined,

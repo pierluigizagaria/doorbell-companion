@@ -89,7 +89,9 @@ object RingNotification {
     const val EXTRA_JOIN_RING = "join_ring"
     const val EXTRA_JOIN_NOTIFICATION = "join_notification"
     internal const val THUMBNAIL_SIZE_PX = 160
-    private const val BIG_PICTURE_MAX_PX = 400
+    // The missed-call notification shows the frame expanded at up to about 416x208 dp, so a 16:9
+    // frame fills about 370x208 dp: roughly 960 px wide on a 1080p phone. Android downscales larger ones.
+    private const val BIG_PICTURE_MAX_PX = 960
     @Volatile private var channelsCreated = false
 
     private val main = Handler(Looper.getMainLooper())

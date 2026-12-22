@@ -91,5 +91,7 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-messaging")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // NaCl secretbox for Home Assistant Mobile App webhook encryption.
+    implementation("org.purejava:tweetnacl-java:1.1.2")
     implementation("io.github.webrtc-sdk:android:150.7871.09")
 }

@@ -69,6 +69,8 @@ object HomeAssistantAuth {
     val PUSH_RELAY_URL: String = "$RELAY_BASE_URL/push"
     private const val PREFS = "doorbell_companion"
     private const val PENDING_REVOCATION = "ha_pending_revocation"
+    /** Keystore-sealed key of this phone's Mobile App registration (see [webhookBody]). */
+    private const val WEBHOOK_SECRET = "ha_webhook_secret"
     private const val SYNCED_SUBSCRIPTION = "ha_synced_subscription"
     /** Whether the signed-in Home Assistant user is an administrator (refreshed on every discovery). */
     private const val IS_ADMIN = "ha_is_admin"
@@ -114,8 +116,28 @@ object HomeAssistantAuth {
     fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    @Volatile private var secretsSealed = false
+
+    /** Seals tokens that an older version stored in plain text, once per process. */
+    private fun sealStoredSecrets(p: SharedPreferences) {
+        if (secretsSealed) return
+        synchronized(tokenLock) {
+            if (secretsSealed) return
+            val editor = p.edit()
+            var changed = false
+            for (key in listOf("ha_access_token", "ha_refresh_token", WEBHOOK_SECRET)) {
+                val value = p.getString(key, null)?.takeIf { it.isNotBlank() && !TokenVault.isSealed(it) } ?: continue
+                editor.putString(key, TokenVault.seal(value))
+                changed = true
+            }
+            if (!changed || editor.commit()) secretsSealed = true
+        }
+    }
+
     fun isConfigured(context: Context): Boolean {
         val p = prefs(context)
+        runCatching { sealStoredSecrets(p) }
+            .onFailure { Log.w("DoorbellCompanion", "Could not seal stored credentials: ${it.message}") }
         return !p.getString("ha_url", null).isNullOrBlank() &&
             !p.getString("ha_refresh_token", null).isNullOrBlank()
     }
@@ -128,6 +150,8 @@ object HomeAssistantAuth {
         val fcmToken = p.getString("fcm_token", null)?.takeIf { it.isNotBlank() } ?: return false
         return !p.contains(PENDING_REVOCATION) &&
             !p.getString("ha_webhook_id", null).isNullOrBlank() &&
+            // Without the key, the registration still needs encryption turned on.
+            p.contains(WEBHOOK_SECRET) &&
             !p.getString("ha_notify_service", null).isNullOrBlank() &&
             p.getString("ha_push_url", null) == PUSH_RELAY_URL &&
             p.getString("ha_registered_push_token", null) == fcmToken &&
@@ -212,7 +236,7 @@ object HomeAssistantAuth {
         val baseUrl = p.getString("ha_url", null) ?: return@synchronized null
         var notice: String? = null
         if (!forceLocal) {
-            val refresh = p.getString("ha_refresh_token", null)
+            val refresh = p.getString("ha_refresh_token", null)?.let(TokenVault::read)
                 ?: error("Home Assistant sign-in credentials are missing")
             val candidates = endpoints(context).ifEmpty { listOf(baseUrl) }
             var endpoint = p.getString(PENDING_REVOCATION, null)
@@ -253,25 +277,25 @@ object HomeAssistantAuth {
         val service = prefs(context).getString("ha_notify_service", null)
         val subscription = JSONObject().put("service", service ?: JSONObject.NULL).put("doorbells", JSONObject())
         val commands = listOf(
-            JSONObject().put("type", "register_sensor").put("data", JSONObject()
+            "register_sensor" to JSONObject()
                 .put("type", "sensor")
                 .put("unique_id", "doorbell_companion_subscription")
                 .put("name", "Doorbell subscription")
                 .put("entity_category", "diagnostic")
                 .put("state", 0)
-                .put("attributes", JSONObject().put("doorbell_companion_subscription", subscription))),
+                .put("attributes", JSONObject().put("doorbell_companion_subscription", subscription)),
             // Home Assistant ignores update_registration without the device fields, so send them all.
-            JSONObject().put("type", "update_registration").put("data", JSONObject()
+            "update_registration" to JSONObject()
                 .put("app_version", appVersion(context))
                 .put("device_name", deviceName(context))
                 .put("manufacturer", Build.MANUFACTURER)
                 .put("model", Build.MODEL)
                 .put("os_version", Build.VERSION.RELEASE)
-                .put("app_data", JSONObject())),
+                .put("app_data", JSONObject()),
         )
-        for (command in commands) {
+        for ((type, data) in commands) {
             val request = Request.Builder().url("$endpoint/api/webhook/$webhookId")
-                .post(command.toString().toRequestBody(jsonMedia)).build()
+                .post(webhookBody(context, type, data)).build()
             try {
                 cleanupCall(request).use { response ->
                     check(response.isSuccessful) { "Could not clear this phone's registration (HTTP ${response.code})" }
@@ -307,6 +331,7 @@ object HomeAssistantAuth {
                 .remove("ha_ice_servers_time")
                 .remove("ha_notify_service")
                 .remove("ha_webhook_id")
+                .remove(WEBHOOK_SECRET)
                 .remove("ha_push_url")
                 .remove("ha_two_way_cameras")
                 .remove("ha_data_channels")
@@ -326,14 +351,14 @@ object HomeAssistantAuth {
     private fun registrationEntryId(context: Context, endpoint: String, token: String, webhookId: String?): String? {
         val deviceId = webhookId?.let { id ->
             val request = Request.Builder().url("$endpoint/api/webhook/$id")
-                .post(JSONObject().put("type", "get_config").toString().toRequestBody(jsonMedia))
+                .post(webhookBody(context, "get_config"))
                 .build()
             try {
                 cleanupCall(request).use { response ->
                     when (response.code) {
                         404, 410 -> null
                         200 -> response.body?.string()?.takeIf { it.isNotBlank() }?.let { body ->
-                            runCatching { JSONObject(body).optNonBlankString("hass_device_id") }.getOrNull()
+                            webhookReply(context, body)?.optNonBlankString("hass_device_id")
                                 ?: error("Home Assistant did not identify the phone registration")
                         }
                         else -> error("Could not verify the phone registration (HTTP ${response.code})")
@@ -546,8 +571,8 @@ object HomeAssistantAuth {
                         editor
                             .putString("ha_url", cleanUrl)
                             .putString("ha_client_id", clientId)
-                            .putString("ha_access_token", access)
-                            .putString("ha_refresh_token", refresh)
+                            .putString("ha_access_token", TokenVault.seal(access))
+                            .putString("ha_refresh_token", TokenVault.seal(refresh))
                             .putLong("ha_token_expires_at", expiresAt)
                             .apply()
                     }
@@ -566,7 +591,7 @@ object HomeAssistantAuth {
         val now = System.currentTimeMillis()
         cachedToken?.takeIf { it.isNotBlank() && now < cachedExpiresAt - 120_000L }?.let { return it }
         val p = prefs(context)
-        val stored = p.getString("ha_access_token", null)
+        val stored = p.getString("ha_access_token", null)?.let(TokenVault::read)
         val exp = p.getLong("ha_token_expires_at", 0L)
         if (!stored.isNullOrBlank() && now < exp - 120_000L) {
             cachedToken = stored
@@ -593,14 +618,14 @@ object HomeAssistantAuth {
             if (!forceRefresh) {
                 peekAccessToken(context)?.let { return it }
             }
-            val refresh = p.getString("ha_refresh_token", null) ?: return null
+            val refresh = p.getString("ha_refresh_token", null)?.let(TokenVault::read) ?: return null
             val clientId = p.getString("ha_client_id", ANDROID_CLIENT_ID) ?: ANDROID_CLIENT_ID
             val candidates = endpoints(context)
             val refreshed = refreshOAuthToken(candidates, refresh, clientId) ?: return null
             cachedToken = refreshed.first
             cachedExpiresAt = refreshed.second
             p.edit()
-                .putString("ha_access_token", refreshed.first)
+                .putString("ha_access_token", TokenVault.seal(refreshed.first))
                 .putLong("ha_token_expires_at", refreshed.second)
                 .apply()
             return refreshed.first
@@ -1283,6 +1308,7 @@ object HomeAssistantAuth {
 
         if (!refreshTriggers &&
             !webhookId.isNullOrBlank() &&
+            p.contains(WEBHOOK_SECRET) &&
             !p.getString("ha_instance_id", null).isNullOrBlank() &&
             p.getString("ha_push_url", null) == pushUrl &&
             p.getString("ha_registered_push_token", null) == fcmToken &&
@@ -1295,6 +1321,17 @@ object HomeAssistantAuth {
         val token = getAccessToken(context) ?: error("Not authenticated with Home Assistant")
         val endpoint = firstReachableEndpoint(candidates, token)
             ?: error("Could not reach Home Assistant")
+
+        // Registrations from older versions accept plain requests from anyone who has seen their
+        // webhook ID, which the relay does. Turn encryption on first; if that is no longer
+        // possible, register this phone again.
+        if (!webhookId.isNullOrBlank() && !p.contains(WEBHOOK_SECRET)) {
+            when (enableWebhookEncryption(context, endpoint, webhookId)) {
+                EncryptionUpgrade.ENABLED -> Unit
+                EncryptionUpgrade.UNUSABLE -> webhookId = null
+                EncryptionUpgrade.FAILED -> error("Could not secure this phone's Home Assistant registration")
+            }
+        }
 
         val needsTokenUpdate = p.getString("ha_registered_push_token", null) != fcmToken ||
             p.getString("ha_push_url", null) != pushUrl
@@ -1317,7 +1354,7 @@ object HomeAssistantAuth {
                 .put("model", Build.MODEL)
                 .put("os_name", "Android")
                 .put("os_version", Build.VERSION.RELEASE)
-                .put("supports_encryption", false)
+                .put("supports_encryption", true)
                 .put("app_data", JSONObject().put("push_url", pushUrl).put("push_token", fcmToken))
 
             val req = haRequest(endpoint, token, "/api/mobile_app/registrations")
@@ -1328,6 +1365,11 @@ object HomeAssistantAuth {
                 val body = JSONObject(resp.body?.string() ?: "{}")
                 webhookId = body.optNonBlankString("webhook_id")
                     ?: error("Home Assistant did not return a webhook_id")
+                val secret = body.optNonBlankString("secret")
+                    ?: error("Home Assistant did not enable encryption for this phone")
+                check(p.edit().putString(WEBHOOK_SECRET, TokenVault.seal(secret)).commit()) {
+                    "Could not save this phone's Home Assistant key"
+                }
             }
             p.edit().putString("ha_webhook_id", webhookId).remove("ha_notify_service").apply()
             Thread.sleep(500)
@@ -1365,11 +1407,10 @@ object HomeAssistantAuth {
             .put("entity_category", "diagnostic")
             .put("state", routes.length())
             .put("attributes", JSONObject().put("doorbell_companion_subscription", subscription))
-        val command = JSONObject().put("type", "register_sensor").put("data", sensor)
         val request = Request.Builder().url("$endpoint/api/webhook/$webhookId")
-            .post(command.toString().toRequestBody(jsonMedia)).build()
+            .post(webhookBody(context, "register_sensor", sensor)).build()
         httpClient.newCall(request).execute().use { response ->
-            val result = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+            val result = webhookReply(context, response.body?.string().orEmpty())
             check(response.isSuccessful && result?.optBoolean("success") == true) {
                 "Home Assistant could not save this phone's doorbell subscriptions"
             }
@@ -1407,13 +1448,12 @@ object HomeAssistantAuth {
     /** Stores the instance ID that local plain-HTTP addresses must confirm before they get credentials. */
     private fun saveInstanceId(context: Context, endpoint: String, webhookId: String): Boolean {
         val request = Request.Builder().url("$endpoint/api/webhook/$webhookId")
-            .post(JSONObject().put("type", "get_config").toString().toRequestBody(jsonMedia))
+            .post(webhookBody(context, "get_config"))
             .build()
         return try {
             httpClient.newCall(request).execute().use { response ->
-                val instanceId = runCatching {
-                    JSONObject(response.body?.string().orEmpty()).optNonBlankString("instance_id")
-                }.getOrNull()
+                val instanceId = webhookReply(context, response.body?.string().orEmpty())
+                    ?.optNonBlankString("instance_id")
                 (response.isSuccessful && instanceId != null).also { saved ->
                     if (saved) {
                         prefs(context).edit().putString("ha_instance_id", instanceId).apply()
@@ -1603,19 +1643,16 @@ object HomeAssistantAuth {
         pushUrl: String,
         fcmToken: String,
     ): RegistrationUpdateResult {
-        val payload = JSONObject().put("type", "update_registration").put(
-            "data",
-            JSONObject()
-                .put("app_version", appVersion(context))
-                .put("device_name", deviceName(context))
-                .put("manufacturer", Build.MANUFACTURER)
-                .put("model", Build.MODEL)
-                .put("os_version", Build.VERSION.RELEASE)
-                .put("app_data", JSONObject().put("push_url", pushUrl).put("push_token", fcmToken)),
-        )
+        val changes = JSONObject()
+            .put("app_version", appVersion(context))
+            .put("device_name", deviceName(context))
+            .put("manufacturer", Build.MANUFACTURER)
+            .put("model", Build.MODEL)
+            .put("os_version", Build.VERSION.RELEASE)
+            .put("app_data", JSONObject().put("push_url", pushUrl).put("push_token", fcmToken))
         val req = Request.Builder()
             .url("$baseUrl/api/webhook/$webhookId")
-            .post(payload.toString().toRequestBody(jsonMedia))
+            .post(webhookBody(context, "update_registration", changes))
             .build()
         return httpClient.newCall(req).execute().use { resp ->
             val body = try { resp.body?.string().orEmpty() } catch (_: Exception) { "" }
@@ -1626,6 +1663,56 @@ object HomeAssistantAuth {
             }
             Log.i("DoorbellCompanion", "updateRegistration -> HTTP ${resp.code} len=${body.length} result=$result")
             result
+        }
+    }
+
+    private fun webhookKey(context: Context): MobileWebhook? =
+        prefs(context).getString(WEBHOOK_SECRET, null)?.let { sealed ->
+            runCatching { MobileWebhook(TokenVault.read(sealed)) }.getOrNull()
+        }
+
+    /**
+     * A Mobile App webhook request, encrypted once this phone holds the registration key. Plain
+     * bodies only go out before [enableWebhookEncryption] has run for an older registration.
+     */
+    private fun webhookBody(context: Context, type: String, data: JSONObject? = null) =
+        (webhookKey(context)?.encode(type, data ?: JSONObject())
+            ?: JSONObject().put("type", type).apply { data?.let { put("data", it) } })
+            .toString().toRequestBody(jsonMedia)
+
+    /** Parses a webhook reply, decrypting it when Home Assistant encrypted it. */
+    private fun webhookReply(context: Context, body: String): JSONObject? {
+        val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        if (!json.optBoolean("encrypted")) return json
+        return webhookKey(context)?.let { runCatching { it.decode(json) }.getOrNull() }
+    }
+
+    private enum class EncryptionUpgrade { ENABLED, UNUSABLE, FAILED }
+
+    /** Turns on encryption for a registration made by a version that did not support it. */
+    private fun enableWebhookEncryption(context: Context, endpoint: String, webhookId: String): EncryptionUpgrade {
+        val req = Request.Builder().url("$endpoint/api/webhook/$webhookId")
+            .post(JSONObject().put("type", "enable_encryption").toString().toRequestBody(jsonMedia))
+            .build()
+        return try {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                val secret = body?.optNonBlankString("secret")
+                when {
+                    resp.code == 404 || resp.code == 410 -> EncryptionUpgrade.UNUSABLE
+                    resp.isSuccessful && secret != null -> {
+                        val saved = prefs(context).edit().putString(WEBHOOK_SECRET, TokenVault.seal(secret)).commit()
+                        if (saved) EncryptionUpgrade.ENABLED else EncryptionUpgrade.FAILED
+                    }
+                    // Already encrypted with a key this phone does not have (Home Assistant answers
+                    // encryption_required before it looks at the command): register again.
+                    body?.optJSONObject("error")?.optString("code") in
+                        setOf("encryption_required", "encryption_already_enabled") -> EncryptionUpgrade.UNUSABLE
+                    else -> EncryptionUpgrade.FAILED
+                }
+            }
+        } catch (_: IOException) {
+            EncryptionUpgrade.FAILED
         }
     }
 

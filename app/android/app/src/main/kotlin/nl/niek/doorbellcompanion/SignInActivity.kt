@@ -21,12 +21,11 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 
 /**
- * Shows Home Assistant's sign-in page in the app and returns its OAuth redirect as the result.
- *
- * A browser Custom Tab depends on the browser handing `doorbell-companion://` back to the app,
- * which some browsers refuse (Brave with "Allow app links to open in apps outside of Brave" off
- * drops redirects, tapped links and verified App Links alike). Catching the redirect here works
- * with any default browser.
+ * Fallback sign-in: shows Home Assistant's sign-in page in the app and returns its OAuth redirect
+ * as the result. [MainActivity] signs in through a browser Custom Tab first, so the app never
+ * hosts the password field; it falls back to this screen when there is no Custom Tabs browser or
+ * the browser did not hand `doorbell-companion://` back (Brave with "Allow app links to open in
+ * apps outside of Brave" off drops redirects, tapped links and verified App Links alike).
  */
 class SignInActivity : Activity() {
     private lateinit var webView: WebView

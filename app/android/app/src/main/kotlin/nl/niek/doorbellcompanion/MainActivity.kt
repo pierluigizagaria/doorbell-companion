@@ -36,6 +36,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        consumeOAuthRedirect(intent)
         pushReady = HomeAssistantAuth.isPushSynced(this)
         if (HomeAssistantAuth.isPendingDisconnect(this)) {
             pushReady = false
@@ -349,9 +350,46 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        consumeOAuthRedirect(intent)
+    }
+
+    /** Handles Home Assistant's redirect forwarded by [OAuthRedirectActivity]. */
+    private fun consumeOAuthRedirect(intent: Intent?): Boolean {
+        val uri = intent?.data?.takeIf { it.scheme == SignInActivity.REDIRECT_SCHEME } ?: return false
+        intent.data = null // never handle the same redirect twice, e.g. after recreation
+        handleOAuthCallback(uri)
+        return true
+    }
+
     override fun onResume() {
         super.onResume()
+        if (hostedOAuth.getBoolean(OAUTH_IN_BROWSER, false) && hostedOAuth.contains("state")) {
+            // Back from the browser without Home Assistant's redirect: cancelled, or a browser that
+            // will not open apps from a page (Brave with app links off). Offer in-app sign-in next.
+            cancelPendingOAuth()
+            HomeAssistantAuth.prefs(this).edit().putBoolean(IN_APP_SIGN_IN_NEXT, true).apply()
+            startMdnsDiscovery()
+            channel?.invokeMethod(
+                "onOAuthError",
+                "Sign-in did not return to the app. Tap Sign in again to sign in inside the app instead.",
+            )
+        }
         pushStatusToFlutter()
+    }
+
+    /** The browser that should show the sign-in page as a Custom Tab, or null if none supports it. */
+    private fun customTabsBrowser(): String? {
+        @Suppress("DEPRECATION")
+        val providers = packageManager.queryIntentServices(Intent(CUSTOM_TABS_SERVICE), 0)
+            .map { it.serviceInfo.packageName }
+        if (providers.isEmpty()) return null
+        @Suppress("DEPRECATION")
+        val default = packageManager.resolveActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")), PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo?.packageName
+        return default?.takeIf { it in providers } ?: providers.first()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -504,6 +542,23 @@ class MainActivity : FlutterActivity() {
             .appendQueryParameter("code_challenge_method", "S256")
             .build()
             .toString()
+        // Sign in through the system browser (RFC 8252): the password is typed into a page this
+        // app cannot script or read. The in-app WebView remains a fallback for browsers that do
+        // not return to the app, and for phones without a Custom Tabs browser.
+        val inAppNext = HomeAssistantAuth.prefs(this).getBoolean(IN_APP_SIGN_IN_NEXT, false)
+        HomeAssistantAuth.prefs(this).edit().remove(IN_APP_SIGN_IN_NEXT).apply()
+        val browser = if (inAppNext) null else customTabsBrowser()
+        if (browser != null) {
+            val tab = Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(browser)
+                .putExtras(Bundle().apply { putBinder(CUSTOM_TABS_SESSION, null) })
+            try {
+                hostedOAuth.edit().putBoolean(OAUTH_IN_BROWSER, true).commit()
+                startActivity(tab)
+                return
+            } catch (_: ActivityNotFoundException) {
+                hostedOAuth.edit().remove(OAUTH_IN_BROWSER).apply()
+            }
+        }
         @Suppress("DEPRECATION")
         startActivityForResult(
             Intent(this, SignInActivity::class.java).putExtra(SignInActivity.EXTRA_URL, url),
@@ -630,5 +685,9 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQUEST_SIGN_IN = 1001
+        private const val OAUTH_IN_BROWSER = "browser"
+        private const val IN_APP_SIGN_IN_NEXT = "oauth_in_app_next"
+        private const val CUSTOM_TABS_SERVICE = "android.support.customtabs.action.CustomTabsService"
+        private const val CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
     }
 }

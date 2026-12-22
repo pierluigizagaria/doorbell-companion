@@ -200,6 +200,8 @@ class CallActivity : Activity() {
 
     private var cameraStatus = ""
     private var cameraLive = false
+    /** How the answered call sounds, as reported by the camera connection. */
+    private var audioStatus: HomeAssistantRemote.Status? = null
 
     private fun setStatus(text: String, live: Boolean = false) {
         cameraStatus = text
@@ -208,9 +210,20 @@ class CallActivity : Activity() {
     }
 
     private fun showStatus() {
+        // The pill only appears when something needs attention: video still loading or failing,
+        // audio paused, or an answered call where you cannot talk. Live video with two-way audio
+        // needs no label.
         val waiting = answered && cameraLive && !focus.audible
-        subtitle.text = if (waiting) getString(R.string.androidLiveAudioPaused) else cameraStatus
-        liveDot.setColor(if (cameraLive && !waiting) Color.parseColor("#34C759") else Color.parseColor("#FFB627"))
+        val notice = when {
+            !cameraLive -> cameraStatus
+            waiting -> getString(R.string.androidLiveAudioPaused)
+            answered && audioStatus != null && audioStatus != HomeAssistantRemote.Status.TWO_WAY_AUDIO ->
+                getString(audioStatus!!.label)
+            else -> ""
+        }
+        subtitle.text = notice
+        subtitle.visibility = if (notice.isEmpty()) View.GONE else View.VISIBLE
+        liveDot.setColor(Color.parseColor("#FFB627"))
     }
 
     private fun applyScalingMode() {
@@ -771,6 +784,7 @@ class CallActivity : Activity() {
         snapshotView.animate().cancel()
         snapshotView.alpha = 1f
         firstFrameRendered = false
+        audioStatus = null
         updateMotion()
         val previous = haRemote
         if (!answered) focus.stop()
@@ -851,8 +865,7 @@ class CallActivity : Activity() {
                     }.start()
                 }
                 updateMotion()
-                val seconds = String.format(resources.configuration.locales[0], "%.1f", ms / 1000.0)
-                setStatus(getString(R.string.androidLiveElapsed, seconds), live = true)
+                setStatus("", live = true)
             }
         }, 0f)
         rendererInitialized = true
@@ -878,8 +891,12 @@ class CallActivity : Activity() {
             },
             statusListener = { status ->
                 runOnUiThread {
-                    if (isCurrent() && status.shouldDisplay(firstFrameRendered, answered)) {
-                        setStatus(getString(status.label), live = status.connected)
+                    if (!isCurrent()) return@runOnUiThread
+                    if (status.connected) {
+                        audioStatus = status
+                        showStatus()
+                    } else {
+                        setStatus(getString(status.label))
                     }
                 }
             },
@@ -1176,6 +1193,7 @@ class CallActivity : Activity() {
                 Log.w("DoorbellCompanion", "Could not keep call audio active in background", e)
             }
         }
+        showStatus()
         // A new notification's Answer can reuse this activity after focus loss.
         // A restored activity must preserve the user's pending Retry audio instead.
         if (retryNeeded) updateAudioControls() else startAnsweredAudio()

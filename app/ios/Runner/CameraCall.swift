@@ -665,6 +665,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   private var video: RTCMTLVideoView?
   private let snapshot = UIImageView()
   private let statusLabel = UILabel()
+  private let statusChip = UIView()
   private let statusDot = UIView()
   private let muteButton = CallControl(symbol: "mic.fill", title: localized("nativeMute"), color: UIColor(white: 1, alpha: 0.22))
   private let retryButton = UIButton(type: .system)
@@ -732,7 +733,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     let statusRow = UIStackView(arrangedSubviews: [statusDot, statusLabel])
     statusRow.spacing = 8
     statusRow.alignment = .center
-    let chip = UIView()
+    let chip = statusChip
     chip.backgroundColor = UIColor(white: 0.06, alpha: 0.55)
     chip.layer.cornerRadius = 15
     chip.layer.cornerCurve = .continuous
@@ -1031,8 +1032,11 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   }
 
   private func update() {
+    let live = call.iceConnected
+    // The chip only appears while the video is loading or has a problem.
     statusLabel.text = call.status
-    statusDot.backgroundColor = call.iceConnected ? .systemGreen : .systemOrange
+    statusChip.isHidden = live
+    statusDot.backgroundColor = live ? .systemGreen : .systemOrange
     retryButton.isHidden = !call.canRetry
     muteButton.isHidden = !call.canMute
     muteButton.update(symbol: call.muted ? "mic.slash.fill" : "mic.fill",

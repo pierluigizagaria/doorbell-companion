@@ -89,7 +89,9 @@ object RingNotification {
     const val EXTRA_JOIN_RING = "join_ring"
     const val EXTRA_JOIN_NOTIFICATION = "join_notification"
     internal const val THUMBNAIL_SIZE_PX = 160
-    private const val BIG_PICTURE_MAX_PX = 400
+    // The missed-call notification shows the frame expanded at up to about 416x208 dp, so a 16:9
+    // frame fills about 370x208 dp: roughly 960 px wide on a 1080p phone. Android downscales larger ones.
+    private const val BIG_PICTURE_MAX_PX = 960
     @Volatile private var channelsCreated = false
 
     private val main = Handler(Looper.getMainLooper())
@@ -113,26 +115,25 @@ object RingNotification {
         // This channel's sound is the ringtone RingtoneService loops, so users choose it in
         // the system notification settings. Android keeps a user's sound when the channel
         // is created again, so only the name and description below change on existing installs.
-        val channel = NotificationChannel(CHANNEL, "Doorbell ringtone", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Choose the sound that rings when someone is at the door"
+        val channel = NotificationChannel(CHANNEL, context.getString(R.string.channel_ringtone), NotificationManager.IMPORTANCE_HIGH).apply {
+            description = context.getString(R.string.channel_ringtone_description)
             setSound(
                 RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build()
             )
             enableVibration(true)
         }
-        val loopChannel = NotificationChannel(LOOP_CHANNEL, "Doorbell calls", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Incoming call screen. Choose the sound under Doorbell ringtone. " +
-                "Turn on Override Do Not Disturb to ring during Do Not Disturb."
+        val loopChannel = NotificationChannel(LOOP_CHANNEL, context.getString(R.string.channel_calls), NotificationManager.IMPORTANCE_HIGH).apply {
+            description = context.getString(R.string.channel_calls_description)
             setSound(null, null)
             enableVibration(true)
         }
         val missedChannel = NotificationChannel(
             MISSED_CHANNEL,
-            "Missed doorbell calls",
+            context.getString(R.string.channel_missed),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Missed doorbell rings"
+            description = context.getString(R.string.channel_missed_description)
             setSound(null, null)
             enableVibration(false)
         }
@@ -364,7 +365,7 @@ object RingNotification {
             .setSmallIcon(R.drawable.ic_stat_doorbell)
             .setColor(0xFF2F6BFF.toInt())
             .setContentTitle(doorbellName)
-            .setContentText(if (elsewhere) "Answered elsewhere" else "Missed doorbell")
+            .setContentText(if (elsewhere) context.getString(R.string.notification_answered_elsewhere) else context.getString(R.string.notification_missed))
             .setCategory(if (elsewhere) Notification.CATEGORY_STATUS else Notification.CATEGORY_MISSED_CALL)
             .setWhen(now)
             .setShowWhen(true)
@@ -373,7 +374,7 @@ object RingNotification {
             .apply {
                 if (joinIntent != null) {
                     val icon = Icon.createWithResource(context, R.drawable.ic_call)
-                    addAction(Notification.Action.Builder(icon, "Join call", joinIntent).build())
+                    addAction(Notification.Action.Builder(icon, context.getString(R.string.notification_join), joinIntent).build())
                 }
             }
 
@@ -444,13 +445,13 @@ object RingNotification {
      * MediaPlayer on the calling thread.
      */
     fun ringtoneTitle(context: Context): String {
-        val uri = ringtoneUri(context) ?: return "Silent"
+        val uri = ringtoneUri(context) ?: return context.getString(R.string.ringtone_silent)
         if (uri == Settings.System.DEFAULT_RINGTONE_URI) {
             val phoneRingtone = RingtoneManager.getActualDefaultRingtoneUri(context, RingtoneManager.TYPE_RINGTONE)
                 ?.let { soundTitle(context, it) }
-            return if (phoneRingtone != null) "Phone ringtone ($phoneRingtone)" else "Phone ringtone"
+            return if (phoneRingtone != null) context.getString(R.string.ringtone_phone_named, phoneRingtone) else context.getString(R.string.ringtone_phone)
         }
-        return soundTitle(context, uri) ?: "Custom sound"
+        return soundTitle(context, uri) ?: context.getString(R.string.ringtone_custom)
     }
 
     private fun soundTitle(context: Context, uri: Uri): String? {
@@ -533,8 +534,8 @@ object RingNotification {
         val builder = Notification.Builder(context, if (looping) LOOP_CHANNEL else CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_doorbell)
             .setColor(0xFF2F6BFF.toInt())
-            .setContentTitle("$doorbellName ringing")
-            .setContentText("Someone is at the door")
+            .setContentTitle(context.getString(R.string.notification_ringing, doorbellName))
+            .setContentText(context.getString(R.string.notification_someone_at_door))
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(pending)
@@ -552,8 +553,8 @@ object RingNotification {
             builder.setStyle(Notification.CallStyle.forIncomingCall(caller.build(), decline, answer))
         } else {
             thumbnail?.let { builder.setLargeIcon(it) }
-            builder.addAction(R.drawable.ic_call_end, "Decline", decline)
-            builder.addAction(R.drawable.ic_call, "Answer", answer)
+            builder.addAction(R.drawable.ic_call_end, context.getString(R.string.call_decline), decline)
+            builder.addAction(R.drawable.ic_call, context.getString(R.string.call_answer), answer)
         }
         return builder.build()
     }

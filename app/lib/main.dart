@@ -4,6 +4,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'l10n/app_localizations.dart';
+
+extension on BuildContext {
+  AppLocalizations get l10n => AppLocalizations.of(this);
+}
+
+/// Strings for code without a BuildContext, in the phone's language.
+AppLocalizations get _l10n => lookupAppLocalizations(
+  basicLocaleListResolution(WidgetsBinding.instance.platformDispatcher.locales, AppLocalizations.supportedLocales),
+);
+
 const _appName = 'Doorbell Companion';
 
 void main() {
@@ -372,7 +383,7 @@ class DoorbellCompanionController extends ChangeNotifier {
         notifyListeners();
       case 'onOAuthError':
         oauthProgress = null;
-        oauthError = (call.arguments as String?) ?? 'Connection failed';
+        oauthError = (call.arguments as String?) ?? _l10n.connectionFailed;
         _discoveryActive = false;
         startDiscovery();
         notifyListeners();
@@ -404,13 +415,13 @@ class DoorbellCompanionController extends ChangeNotifier {
     url = url.trim();
     if (url.isEmpty) return;
     oauthError = null;
-    oauthProgress = 'Signing in to Home Assistant…';
+    oauthProgress = _l10n.signingIn;
     notifyListeners();
     try {
       await _channel.invokeMethod('startOAuth', {'url': url});
     } on PlatformException catch (e) {
       oauthProgress = null;
-      oauthError = e.message ?? 'Invalid URL';
+      oauthError = e.message ?? _l10n.invalidUrl;
       notifyListeners();
     }
   }
@@ -432,7 +443,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       if (raw != null) _applyStatus(raw);
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not update the doorbell';
+      return e.message ?? _l10n.couldNotUpdateDoorbell;
     }
   }
 
@@ -446,7 +457,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       if (raw != null) _applyStatus(raw);
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not save the action settings';
+      return e.message ?? _l10n.couldNotSaveActionSettings;
     }
   }
 
@@ -460,7 +471,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       if (raw != null) _applyStatus(raw);
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not update the actions';
+      return e.message ?? _l10n.couldNotUpdateActions;
     }
   }
 
@@ -470,7 +481,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       if (raw != null) _applyStatus(raw);
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not update video settings';
+      return e.message ?? _l10n.couldNotUpdateVideoSettings;
     }
   }
 
@@ -482,7 +493,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       if (raw != null) _applyStatus(raw);
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not refresh doorbells';
+      return e.message ?? _l10n.couldNotRefreshDoorbells;
     } finally {
       refreshing = false;
       notifyListeners();
@@ -507,7 +518,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       }
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not disconnect';
+      return e.message ?? _l10n.couldNotDisconnect;
     } finally {
       disconnecting = false;
       notifyListeners();
@@ -519,7 +530,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       await _channel.invokeMethod('testCall', {'camera': camera});
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not open the camera';
+      return e.message ?? _l10n.couldNotOpenCamera;
     }
   }
 
@@ -538,7 +549,7 @@ class DoorbellCompanionController extends ChangeNotifier {
       await _channel.invokeMethod('testRemotePush', {'camera': camera});
       return null;
     } on PlatformException catch (e) {
-      return e.message ?? 'Could not send the test ring';
+      return e.message ?? _l10n.couldNotSendTestRing;
     } finally {
       countdown.cancel();
       testPushCamera = null;
@@ -614,6 +625,8 @@ class _DoorbellCompanionAppState extends State<DoorbellCompanionApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: _appName,
+    localizationsDelegates: const [AppLocalizations.delegate, ...GlobalMaterialLocalizations.delegates],
+    supportedLocales: AppLocalizations.supportedLocales,
     debugShowCheckedModeBanner: false,
     themeMode: ThemeMode.system,
     theme: _buildTheme(Brightness.light),
@@ -659,17 +672,17 @@ class _HomeScreenState extends State<HomeScreen> {
       return Scaffold(
         appBar: st.haConnected
             ? AppBar(
-                title: const Text('Doorbells'),
+                title: Text(context.l10n.doorbells),
                 actions: [
                   if (st.enabledCount > 0)
                     IconButton(
                       icon: const Icon(Icons.refresh),
-                      tooltip: 'Refresh previews',
+                      tooltip: context.l10n.refreshPreviews,
                       onPressed: widget.controller.loadingPreviews ? null : widget.controller.refreshPreviews,
                     ),
                   IconButton(
                     icon: const Icon(Icons.settings_outlined),
-                    tooltip: 'Settings',
+                    tooltip: context.l10n.settings,
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => SettingsScreen(controller: widget.controller),
@@ -814,7 +827,7 @@ class _OnboardingBody extends StatelessWidget {
               const SizedBox(height: 16),
               TextButton(
                 onPressed: controller.cancelOAuth,
-                child: const Text('Cancel'),
+                child: Text(context.l10n.cancel),
               ),
             ],
           ),
@@ -834,7 +847,7 @@ class _OnboardingBody extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          'Connect Home Assistant to get incoming calls with live video when someone rings.',
+          context.l10n.connectIntro,
           style: theme.textTheme.bodyLarge?.copyWith(color: scheme.onSurfaceVariant),
           textAlign: TextAlign.center,
         ),
@@ -842,13 +855,13 @@ class _OnboardingBody extends StatelessWidget {
           const SizedBox(height: 24),
           _Banner(
             icon: Icons.error_outline,
-            title: 'Could not connect',
+            title: context.l10n.couldNotConnect,
             message: controller.oauthError!,
             error: true,
           ),
         ],
         const SizedBox(height: 32),
-        const _SectionHeader('On your network'),
+        _SectionHeader(context.l10n.onYourNetwork),
         if (controller.discovered.isEmpty)
           Card(
             child: ListTile(
@@ -857,9 +870,9 @@ class _OnboardingBody extends StatelessWidget {
                 height: 24,
                 child: CircularProgressIndicator(strokeWidth: 2.2),
               ),
-              title: const Text('Looking for Home Assistant…'),
+              title: Text(context.l10n.lookingForHomeAssistant),
               subtitle: Text(
-                'Not at home? Enter your URL below.',
+                context.l10n.notAtHome,
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
             ),
@@ -882,7 +895,7 @@ class _OnboardingBody extends StatelessWidget {
             ],
           ),
         const SizedBox(height: 28),
-        const _SectionHeader('Enter a URL'),
+        _SectionHeader(context.l10n.enterUrl),
         TextField(
           controller: urlController,
           keyboardType: TextInputType.url,
@@ -903,7 +916,7 @@ class _OnboardingBody extends StatelessWidget {
                 ? null
                 : () => controller.startOAuth(value.text),
             icon: const Icon(Icons.login),
-            label: const Text('Sign in'),
+            label: Text(context.l10n.signIn),
           ),
         ),
       ],
@@ -911,28 +924,28 @@ class _OnboardingBody extends StatelessWidget {
   }
 }
 
+/// Shown only while this phone cannot ring yet; a phone that is ready needs no banner.
 class _CallStatus extends StatelessWidget {
   const _CallStatus(this.status);
 
   final AppStatus status;
 
+  static bool ready(AppStatus status) => status.pushReady && status.notificationsGranted;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final ready = status.pushReady && status.notificationsGranted;
     final settingUp = !status.pushReady && status.pushError == null && status.notificationsGranted;
-    final message = settingUp ? 'Setting up calls…' : 'Calls paused';
-    final color = ready ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant;
+    final color = theme.colorScheme.onSurfaceVariant;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
       child: Row(
         children: [
-          Icon(ready ? Icons.notifications_active_outlined : Icons.notifications_paused_outlined,
-              size: 20, color: color),
+          Icon(Icons.notifications_paused_outlined, size: 20, color: color),
           const SizedBox(width: 8),
           Flexible(
             child: Text(
-              ready ? 'Ready for calls' : message,
+              settingUp ? context.l10n.settingUpCalls : context.l10n.callsPaused,
               style: theme.textTheme.titleSmall?.copyWith(color: color),
             ),
           ),
@@ -966,12 +979,12 @@ class _ConnectedBody extends StatelessWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
-          if (enabled.isNotEmpty) _CallStatus(st),
+          if (enabled.isNotEmpty && !_CallStatus.ready(st)) _CallStatus(st),
           if (!st.notificationsGranted) ...[
             _Banner(
               icon: Icons.notifications_off_outlined,
-              title: 'Allow notifications',
-              message: 'Needed to ring this phone when someone is at the door.',
+              title: context.l10n.allowNotifications,
+              message: context.l10n.allowNotificationsMessage,
               error: true,
               onTap: () => controller.requestPermission('notifications'),
             ),
@@ -980,8 +993,8 @@ class _ConnectedBody extends StatelessWidget {
           if (st.snapshotNotifications == 'undecided') ...[
             _Banner(
               icon: Icons.photo_camera_outlined,
-              title: 'See who is at the door',
-              message: 'Allow notifications to get a camera snapshot when the doorbell rings.',
+              title: context.l10n.seeWhoIsAtTheDoor,
+              message: context.l10n.snapshotPermissionMessage,
               onTap: () => controller.requestPermission('notifications'),
             ),
             const SizedBox(height: 12),
@@ -989,8 +1002,8 @@ class _ConnectedBody extends StatelessWidget {
           if (!st.fullScreenGranted) ...[
             _Banner(
               icon: Icons.screen_lock_portrait_outlined,
-              title: 'Allow full-screen calls',
-              message: 'Needed to show the call over your lock screen.',
+              title: context.l10n.allowFullScreenCalls,
+              message: context.l10n.fullScreenMessage,
               onTap: () => controller.requestPermission('fullScreen'),
             ),
             const SizedBox(height: 12),
@@ -998,8 +1011,8 @@ class _ConnectedBody extends StatelessWidget {
           if (!st.pushReady) ...[
             _Banner(
               icon: Icons.phonelink_ring_outlined,
-              title: st.pushError != null ? 'Call registration failed' : 'Registering for calls…',
-              message: st.pushError ?? 'Waiting for push registration.',
+              title: st.pushError != null ? context.l10n.callRegistrationFailed : context.l10n.registeringForCalls,
+              message: st.pushError ?? context.l10n.waitingForPush,
               error: st.pushError != null,
               onTap: st.pushError != null ? () => _refresh(context) : null,
             ),
@@ -1009,11 +1022,11 @@ class _ConnectedBody extends StatelessWidget {
             Card(
               child: ListTile(
                 leading: const Icon(Icons.doorbell_outlined),
-                title: Text(st.doorbells.isEmpty ? 'No doorbells found' : 'No doorbells turned on'),
+                title: Text(st.doorbells.isEmpty ? context.l10n.noDoorbellsFound : context.l10n.noDoorbellsOn),
                 subtitle: Text(
                   st.doorbells.isEmpty
-                      ? 'Pull down to search Home Assistant again'
-                      : 'Turn one on in Settings to test it here',
+                      ? context.l10n.pullToSearchAgain
+                      : context.l10n.turnOneOn,
                 ),
               ),
             )
@@ -1064,15 +1077,15 @@ class _DoorbellCard extends StatelessWidget {
     final view = FilledButton.icon(
       onPressed: onView,
       icon: const Icon(Icons.videocam_outlined),
-      label: const Text('View live'),
+      label: Text(context.l10n.viewLive),
     );
     final ring = TextButton.icon(
       onPressed: canRing ? onTestRing : null,
       icon: const Icon(Icons.notifications_active_outlined),
       label: Text(switch (countdown) {
-        null => 'Test ring',
-        0 => 'Sending…',
-        _ => 'Ring in ${countdown}s',
+        null => context.l10n.testRing,
+        0 => context.l10n.sending,
+        final int seconds => context.l10n.ringIn(seconds),
       }),
     );
     return Card(
@@ -1170,23 +1183,27 @@ class _CameraPreview extends StatelessWidget {
     return Semantics(
       button: true,
       onTap: onView,
-      label: 'View live',
+      label: context.l10n.viewLive,
       child: LayoutBuilder(
         builder: (context, constraints) => ConstrainedBox(
           constraints: BoxConstraints(minHeight: (constraints.maxWidth * 9 / 16).clamp(0.0, 360.0)),
           child: snapshot == null
-              ? frame(loading ? 'Loading preview…' : 'Preview unavailable')
+              ? frame(loading ? context.l10n.loadingPreview : context.l10n.previewUnavailable)
               : Image(
                   key: ObjectKey(preview),
                   image: snapshot.image,
                   fit: BoxFit.cover,
                   gaplessPlayback: true,
                   excludeFromSemantics: true,
-                  errorBuilder: (_, _, _) => frame('Preview unavailable'),
+                  errorBuilder: (_, _, _) => frame(context.l10n.previewUnavailable),
                   frameBuilder: (context, image, _, _) {
                     final time = TimeOfDay.fromDateTime(snapshot.fetchedAt).format(context);
-                    final label = preview!.refreshFailed ? 'Refresh failed · Last updated' : 'Updated';
-                    return frame('$label at $time', image);
+                    return frame(
+                      preview!.refreshFailed
+                          ? context.l10n.previewRefreshFailed(time)
+                          : context.l10n.previewUpdatedAt(time),
+                      image,
+                    );
                   },
                 ),
         ),
@@ -1284,7 +1301,7 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
     return showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Icon for ${action.name}'),
+        title: Text(context.l10n.iconFor(action.name)),
         content: SizedBox(
           width: double.maxFinite,
           child: Wrap(
@@ -1302,8 +1319,8 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(''), child: const Text('Default')),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(''), child: Text(context.l10n.defaultIcon)),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(context.l10n.cancel)),
         ],
       ),
     );
@@ -1346,8 +1363,8 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
     return Scaffold(
       appBar: AppBar(
         leading: const CloseButton(),
-        title: Text('Actions for ${widget.title}'),
-        actions: [TextButton(onPressed: _save, child: const Text('Save'))],
+        title: Text(context.l10n.actionsFor(widget.title)),
+        actions: [TextButton(onPressed: _save, child: Text(context.l10n.save))],
       ),
       body: SafeArea(
         child: Column(
@@ -1355,9 +1372,9 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               child: TextField(
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search),
-                  hintText: 'Search name or entity ID',
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search),
+                  hintText: context.l10n.searchActions,
                   isDense: true,
                 ),
                 onChanged: (value) => setState(() => _query = value),
@@ -1369,7 +1386,7 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
               child: Row(
                 children: [
                   FilterChip(
-                    label: Text('Selected (${_selected.length})'),
+                    label: Text(context.l10n.selectedCount(_selected.length)),
                     selected: _onlySelected,
                     onSelected: (on) => setState(() => _onlySelected = on),
                   ),
@@ -1386,35 +1403,35 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
             ),
             Expanded(
               child: widget.actions.isEmpty && _all.isEmpty
-                  ? const Center(
+                  ? Center(
                       child: Padding(
-                        padding: EdgeInsets.all(24),
+                        padding: const EdgeInsets.all(24),
                         child: Text(
-                          'No lock, cover, light, switch, button, script or automation entities found in Home Assistant. Pull down on the home screen to refresh.',
+                          context.l10n.noActionEntities,
                         ),
                       ),
                     )
                   : visible.isEmpty
-                  ? const Center(child: Text('No matching entities'))
+                  ? Center(child: Text(context.l10n.noMatchingEntities))
                   : ListView(
                       children: [
                         if (inherited.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-                            child: _SectionHeader('On all doorbells'),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                            child: _SectionHeader(context.l10n.onAllDoorbells),
                           ),
                           for (final action in inherited)
                             ListTile(
                               enabled: false,
                               leading: action.iconWidget(action.icon),
                               title: Text(action.name),
-                              subtitle: action.missing ? const Text('Not found in Home Assistant') : null,
+                              subtitle: action.missing ? Text(context.l10n.notFoundInHa) : null,
                               trailing: const Icon(Icons.check),
                             ),
                           if (additional.isNotEmpty)
-                            const Padding(
-                              padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-                              child: _SectionHeader('Additional call actions'),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                              child: _SectionHeader(context.l10n.additionalCallActions),
                             ),
                         ],
                         for (final action in additional) ...[
@@ -1424,7 +1441,7 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
                             }),
                             // The icon button and the row toggle are separate tap targets.
                             leading: IconButton(
-                              tooltip: 'Choose icon',
+                              tooltip: context.l10n.chooseIcon,
                               icon: action.iconWidget(_icons[action.entityId]),
                               onPressed: () async {
                                 final picked = await _chooseIcon(action);
@@ -1435,10 +1452,10 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
                             title: Text(action.name),
                             subtitle: Text(
                               [
-                                if (action.domain == 'automation' && !action.missing) 'Enable or disable',
+                                if (action.domain == 'automation' && !action.missing) context.l10n.enableOrDisable,
                                 action.entityId,
-                                if (action.missing) 'not found in Home Assistant',
-                                if (widget.shared.contains(action.entityId)) 'also on all doorbells',
+                                if (action.missing) context.l10n.notFoundInHaInline,
+                                if (widget.shared.contains(action.entityId)) context.l10n.alsoOnAllDoorbells,
                               ].join(' · '),
                               style: action.missing ? TextStyle(color: theme.colorScheme.error) : null,
                             ),
@@ -1457,8 +1474,8 @@ class _ActionPickerPageState extends State<ActionPickerPage> {
                             SwitchListTile(
                               dense: true,
                               contentPadding: const EdgeInsets.only(left: 72, right: 16),
-                              title: const Text('Allow on lock screen'),
-                              subtitle: const Text('Otherwise the phone must be unlocked first. Applies to every doorbell.'),
+                              title: Text(context.l10n.allowOnLockScreen),
+                              subtitle: Text(context.l10n.allowOnLockScreenSubtitle),
                               value: _lockScreen.contains(action.entityId),
                               onChanged: (on) => setState(() {
                                 if (on) {
@@ -1484,13 +1501,13 @@ class SettingsScreen extends StatelessWidget {
 
   final DoorbellCompanionController controller;
 
-  static Widget? _actionSummary(AppStatus st, List<String> ids, {bool shared = false}) {
+  static Widget? _actionSummary(BuildContext context, AppStatus st, List<String> ids, {bool shared = false}) {
     final names = [
       for (final id in ids)
         if (shared || !st.globalActionEntityIds.contains(id))
           st.actions.where((a) => a.entityId == id).map((a) => a.name).firstOrNull ?? id,
     ];
-    if (names.isEmpty) return shared ? const Text('Add action') : null;
+    if (names.isEmpty) return shared ? Text(context.l10n.addAction) : null;
     return Text(names.join(', '), maxLines: 1, overflow: TextOverflow.ellipsis);
   }
 
@@ -1528,14 +1545,12 @@ class SettingsScreen extends StatelessWidget {
         final scheme = Theme.of(ctx).colorScheme;
         return AlertDialog(
           icon: const Icon(Icons.logout),
-          title: const Text('Disconnect Home Assistant?'),
-          content: const Text(
-            'This removes this phone’s doorbell subscriptions and Mobile App registration from Home Assistant and revokes its sign-in session. The shared automation stays active for other phones.',
-          ),
+          title: Text(context.l10n.disconnectTitle),
+          content: Text(context.l10n.disconnectMessage),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
+              child: Text(context.l10n.cancel),
             ),
             FilledButton(
               style: FilledButton.styleFrom(
@@ -1543,7 +1558,7 @@ class SettingsScreen extends StatelessWidget {
                 foregroundColor: scheme.onError,
               ),
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Disconnect'),
+              child: Text(context.l10n.disconnect),
             ),
           ],
         );
@@ -1562,14 +1577,12 @@ class SettingsScreen extends StatelessWidget {
         final scheme = Theme.of(ctx).colorScheme;
         return AlertDialog(
           icon: const Icon(Icons.warning_amber_rounded),
-          title: const Text('Could not clean up Home Assistant'),
-          content: Text(
-            '$err\n\nYou can still disconnect this phone locally. If Home Assistant is still running, remove this phone’s Mobile App integration there.',
-          ),
+          title: Text(context.l10n.cleanupFailedTitle),
+          content: Text(context.l10n.cleanupFailedMessage(err)),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
+              child: Text(context.l10n.cancel),
             ),
             FilledButton(
               style: FilledButton.styleFrom(
@@ -1577,7 +1590,7 @@ class SettingsScreen extends StatelessWidget {
                 foregroundColor: scheme.onError,
               ),
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Disconnect this phone'),
+              child: Text(context.l10n.disconnectThisPhone),
             ),
           ],
         );
@@ -1606,7 +1619,7 @@ class SettingsScreen extends StatelessWidget {
         canPop: !controller.disconnecting,
         child: Scaffold(
           appBar: AppBar(
-          title: const Text('Settings'),
+          title: Text(context.l10n.settings),
           actions: [
             IconButton(
               icon: controller.refreshing
@@ -1616,13 +1629,13 @@ class SettingsScreen extends StatelessWidget {
                       child: CircularProgressIndicator(strokeWidth: 2.2),
                     )
                   : const Icon(Icons.refresh),
-              tooltip: 'Sync with Home Assistant',
+              tooltip: context.l10n.syncWithHa,
               onPressed: controller.refreshing || controller.disconnecting
                   ? null
                   : () async {
                       final err = await controller.refreshDoorbells();
                       if (!context.mounted) return;
-                      _showMessage(context, err ?? 'Doorbells synced with Home Assistant');
+                      _showMessage(context, err ?? context.l10n.doorbellsSynced);
                     },
             ),
           ],
@@ -1632,20 +1645,20 @@ class SettingsScreen extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
             children: [
-              const _SectionHeader('Doorbells'),
+              _SectionHeader(context.l10n.doorbells),
               if (st.doorbells.isEmpty)
-                const Card(
+                Card(
                   child: ListTile(
-                    leading: Icon(Icons.search_off),
-                    title: Text('No doorbells found'),
-                    subtitle: Text('Tap refresh to scan Home Assistant again'),
+                    leading: const Icon(Icons.search_off),
+                    title: Text(context.l10n.noDoorbellsFound),
+                    subtitle: Text(context.l10n.tapRefreshToScan),
                   ),
                 )
               else ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
                   child: Text(
-                    'Choose which doorbells ring this phone.',
+                    context.l10n.chooseDoorbells,
                     style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
@@ -1653,10 +1666,10 @@ class SettingsScreen extends StatelessWidget {
                   children: [
                     ListTile(
                       leading: Icon(Icons.layers_outlined, color: scheme.primary),
-                      title: const Text('Actions for all doorbells'),
-                      subtitle: _actionSummary(st, st.globalActionEntityIds, shared: true),
+                      title: Text(context.l10n.actionsForAllDoorbells),
+                      subtitle: _actionSummary(context, st, st.globalActionEntityIds, shared: true),
                       trailing: const Icon(Icons.chevron_right),
-                      onTap: controller.disconnecting ? null : () => _pickActions(context, null, 'All doorbells'),
+                      onTap: controller.disconnecting ? null : () => _pickActions(context, null, context.l10n.allDoorbells),
                     ),
                     for (final db in st.doorbells)
                       Row(
@@ -1666,7 +1679,7 @@ class SettingsScreen extends StatelessWidget {
                               contentPadding: const EdgeInsetsDirectional.only(start: 16, end: 4),
                               leading: const Icon(Icons.notifications_none),
                               title: Text(db.name),
-                              subtitle: _actionSummary(st, db.actionEntityIds),
+                              subtitle: _actionSummary(context, st, db.actionEntityIds),
                               trailing: const Icon(Icons.chevron_right),
                               onTap: controller.disconnecting ? null : () => _pickActions(context, db, db.name),
                             ),
@@ -1675,7 +1688,7 @@ class SettingsScreen extends StatelessWidget {
                           Padding(
                             padding: const EdgeInsetsDirectional.only(end: 8),
                             child: Semantics(
-                              label: 'Ring this phone for ${db.name}',
+                              label: context.l10n.ringThisPhoneFor(db.name),
                               child: Switch(
                                 value: db.enabled,
                                 onChanged: controller.disconnecting
@@ -1694,7 +1707,7 @@ class SettingsScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
                   child: Text(
-                    'Tap a doorbell to edit its call actions.',
+                    context.l10n.tapDoorbellToEdit,
                     style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
@@ -1705,8 +1718,8 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   SwitchListTile(
                     secondary: const Icon(Icons.center_focus_strong),
-                    title: const Text('Follow motion'),
-                    subtitle: const Text('Keep nearby movement in view when video fills the screen.'),
+                    title: Text(context.l10n.followMotion),
+                    subtitle: Text(context.l10n.followMotionSubtitle),
                     value: st.followMotion,
                     onChanged: (enabled) async {
                       final err = await controller.setFollowMotion(enabled);
@@ -1722,7 +1735,7 @@ class SettingsScreen extends StatelessWidget {
                   children: [
                     ListTile(
                       leading: const Icon(Icons.music_note_outlined),
-                      title: const Text('Ringtone'),
+                      title: Text(context.l10n.ringtone),
                       subtitle: Text(st.ringtone!),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: controller.openRingtoneSettings,
@@ -1732,7 +1745,7 @@ class SettingsScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
                   child: Text(
-                    'Opens Android settings. Change Sound to pick the ringtone, or choose Silent to only vibrate.',
+                    context.l10n.ringtoneHelp,
                     style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
@@ -1744,13 +1757,13 @@ class SettingsScreen extends StatelessWidget {
                   if (isAndroid) ...[
                     _PermissionTile(
                       icon: Icons.notifications_outlined,
-                      title: 'Notifications',
+                      title: context.l10n.notifications,
                       granted: st.notificationsGranted,
                       onTap: () => controller.requestPermission('notifications'),
                     ),
                     _PermissionTile(
                       icon: Icons.screen_lock_portrait_outlined,
-                      title: 'Full-screen lock screen calls',
+                      title: context.l10n.fullScreenLockScreenCalls,
                       granted: st.fullScreenGranted,
                       onTap: () => controller.requestPermission('fullScreen'),
                     ),
@@ -1758,13 +1771,13 @@ class SettingsScreen extends StatelessWidget {
                   if (st.snapshotNotifications != null)
                     _PermissionTile(
                       icon: Icons.photo_camera_outlined,
-                      title: 'Snapshot notifications',
+                      title: context.l10n.snapshotNotifications,
                       granted: st.snapshotNotifications == 'granted',
                       onTap: () => controller.requestPermission('notifications'),
                     ),
                   _PermissionTile(
                     icon: Icons.mic_none_outlined,
-                    title: 'Microphone for talkback',
+                    title: context.l10n.microphoneForTalkback,
                     granted: st.microphoneGranted,
                     onTap: () => controller.requestPermission('microphone'),
                   ),
@@ -1776,12 +1789,12 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   ListTile(
                     leading: const Icon(Icons.home_outlined),
-                    title: const Text('Connected to'),
+                    title: Text(context.l10n.connectedTo),
                     subtitle: Text(_displayUrl(st.haUrl)),
                   ),
                   ListTile(
                     leading: const Icon(Icons.open_in_new),
-                    title: const Text('Open Home Assistant'),
+                    title: Text(context.l10n.openHomeAssistant),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => controller.openUrl(st.haUrl),
                   ),
@@ -1790,7 +1803,7 @@ class SettingsScreen extends StatelessWidget {
                         ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.logout),
                     title: Text(
-                      controller.disconnecting ? 'Disconnecting…' : 'Disconnect',
+                      controller.disconnecting ? context.l10n.disconnecting : context.l10n.disconnect,
                       style: TextStyle(color: scheme.error),
                     ),
                     onTap: controller.disconnecting ? null : () => _confirmDisconnect(context),
@@ -1825,7 +1838,7 @@ class _PermissionTile extends StatelessWidget {
     return ListTile(
       leading: Icon(icon),
       title: Text(title),
-      subtitle: Text(granted ? 'Allowed' : 'Not allowed · tap to allow'),
+      subtitle: Text(granted ? context.l10n.allowed : context.l10n.notAllowed),
       trailing: granted
           ? Icon(Icons.check_circle, color: scheme.primary)
           : Icon(Icons.error_outline, color: scheme.error),

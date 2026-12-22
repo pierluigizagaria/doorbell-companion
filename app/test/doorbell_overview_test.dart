@@ -76,7 +76,7 @@ void main() {
     await start(tester);
     await tester.pumpAndSettle();
     expect(requests, ['camera.front', 'camera.side']);
-    expect(find.text('Ready for calls'), findsOneWidget);
+    expect(find.byIcon(Icons.notifications_paused_outlined), findsNothing); // ready: no status banner
     expect(find.text('Back door'), findsNothing);
     expect(find.text('Preview unavailable'), findsNWidgets(2));
     await tester.tapAt(tester.getCenter(find.text('Side gate')));

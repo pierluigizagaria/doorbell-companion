@@ -168,6 +168,8 @@ final class HomeAssistant {
   private var instanceIDFetchedAt: TimeInterval = 0
   private let localVerifier = LocalHomeAssistant()
   private var deviceRegistration: String?
+  /// Hex key of [deviceRegistration] once it supports encryption, kept in the Keychain.
+  private var webhookSecret: String?
   private var registeredPushToken: String?
   private var registrationServer: URL?
   private let deviceID: String
@@ -226,6 +228,7 @@ final class HomeAssistant {
     externalURL = defaults.url(forKey: "external_url")
     instanceID = defaults.string(forKey: "instance_id")
     deviceRegistration = defaults.string(forKey: "registration")
+    webhookSecret = deviceRegistration == nil ? nil : Self.loadWebhookSecret()
     registeredPushToken = defaults.string(forKey: "registered_push_token")
     registrationServer = defaults.url(forKey: "registration_server")
     localVerifier.watch { [weak self] in self?.unverifiedLocalTargets() ?? [] }
@@ -311,6 +314,8 @@ final class HomeAssistant {
     credentials = value
     if registrationServer != url {
       deviceRegistration = nil
+      webhookSecret = nil
+      try? Self.deleteWebhookSecret()
       registeredPushToken = nil
       defaults.removeObject(forKey: "registration")
       defaults.removeObject(forKey: "registered_push_token")
@@ -741,7 +746,7 @@ final class HomeAssistant {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
     let subscriptionState = try Data("shared-calls-v2:".utf8) + encoder.encode(enabled)
-    if !force, deviceRegistration != nil, registeredPushToken == pushToken, instanceID != nil,
+    if !force, deviceRegistration != nil, webhookSecret != nil, registeredPushToken == pushToken, instanceID != nil,
        defaults.data(forKey: syncKey) == subscriptionState {
       return
     }
@@ -749,11 +754,16 @@ final class HomeAssistant {
     let endpoint = try await reachableEndpoint(token: token)
     let pushURL = Self.relayURL.appendingPathComponent("push/ios").absoluteString
     let deviceInfo = registrationInfo(appData: ["push_url": pushURL, "push_token": pushToken])
+    // Registrations from older versions accept plain requests from anyone who has seen their
+    // webhook ID, which the relay does. Turn encryption on first; if that is no longer possible,
+    // register this phone again.
+    if let registration = deviceRegistration, webhookSecret == nil,
+       try await !enableWebhookEncryption(at: endpoint, registration: registration) {
+      deviceRegistration = nil
+    }
     if let registration = deviceRegistration, registeredPushToken != pushToken || force {
       do {
-        _ = try await request(at: endpoint, path: "api/webhook/\(registration)", json: [
-          "type": "update_registration", "data": deviceInfo,
-        ])
+        _ = try await webhook(at: endpoint, registration: registration, type: "update_registration", data: deviceInfo)
       } catch let error as HAHTTPError where error.status == 404 || error.status == 410 {
         deviceRegistration = nil
       }
@@ -763,12 +773,17 @@ final class HomeAssistant {
       let response = try await request(at: endpoint, path: "api/mobile_app/registrations",
                                        token: token, json: deviceInfo.merging([
         "device_id": deviceID, "app_id": appID, "app_name": "Doorbell Companion",
-        "os_name": "iOS", "supports_encryption": false,
+        "os_name": "iOS", "supports_encryption": true,
       ]) { _, new in new })
       guard let object = try JSONSerialization.jsonObject(with: response) as? JSON,
             let webhook = object["webhook_id"] as? String else {
         throw DoorbellCompanionError("Home Assistant did not register this iPhone")
       }
+      guard let secret = object["secret"] as? String, Self.webhookKey(secret) != nil else {
+        throw DoorbellCompanionError("Home Assistant did not enable encryption for this iPhone")
+      }
+      try Self.saveWebhookSecret(secret)
+      webhookSecret = secret
       deviceRegistration = webhook
       registrationServer = url
       defaults.set(webhook, forKey: "registration")
@@ -799,12 +814,10 @@ final class HomeAssistant {
       }
     }
     let subscription: JSON = ["service": "notify.\(notifyService)", "doorbells": routes]
-    let result = try await request(at: endpoint, path: "api/webhook/\(registration)", json: [
-      "type": "register_sensor", "data": [
-        "type": "sensor", "unique_id": "doorbell_companion_subscription", "name": "Doorbell subscription",
-        "entity_category": "diagnostic", "state": routes.count,
-        "attributes": ["doorbell_companion_subscription": subscription],
-      ],
+    let result = try await webhook(at: endpoint, registration: registration, type: "register_sensor", data: [
+      "type": "sensor", "unique_id": "doorbell_companion_subscription", "name": "Doorbell subscription",
+      "entity_category": "diagnostic", "state": routes.count,
+      "attributes": ["doorbell_companion_subscription": subscription],
     ])
     guard (try JSONSerialization.jsonObject(with: result) as? JSON)?["success"] as? Bool == true else {
       throw DoorbellCompanionError("Home Assistant could not save this phone's doorbell subscriptions")
@@ -990,17 +1003,14 @@ final class HomeAssistant {
   /// Leaves a registration that a standard user cannot delete without a push target or doorbells.
   private func retireRegistration(at endpoint: URL, registration: String) async throws {
     let subscription: JSON = ["service": "notify.\(notifyService)", "doorbells": [:] as JSON]
-    _ = try await request(at: endpoint, path: "api/webhook/\(registration)", json: [
-      "type": "register_sensor", "data": [
-        "type": "sensor", "unique_id": "doorbell_companion_subscription", "name": "Doorbell subscription",
-        "entity_category": "diagnostic", "state": 0,
-        "attributes": ["doorbell_companion_subscription": subscription],
-      ],
+    _ = try await webhook(at: endpoint, registration: registration, type: "register_sensor", data: [
+      "type": "sensor", "unique_id": "doorbell_companion_subscription", "name": "Doorbell subscription",
+      "entity_category": "diagnostic", "state": 0,
+      "attributes": ["doorbell_companion_subscription": subscription],
     ])
     // Home Assistant ignores update_registration without the device fields, so send them all.
-    _ = try await request(at: endpoint, path: "api/webhook/\(registration)", json: [
-      "type": "update_registration", "data": registrationInfo(appData: [:]),
-    ])
+    _ = try await webhook(at: endpoint, registration: registration, type: "update_registration",
+                          data: registrationInfo(appData: [:]))
   }
 
   private func clearLocalSession() throws {
@@ -1015,6 +1025,8 @@ final class HomeAssistant {
     externalURL = nil
     instanceID = nil
     localVerifier.clear()
+    try Self.deleteWebhookSecret()
+    webhookSecret = nil
     deviceRegistration = nil
     registeredPushToken = nil
     registrationServer = nil
@@ -1029,7 +1041,7 @@ final class HomeAssistant {
     var hassDeviceID: String?
     if let registration = deviceRegistration {
       do {
-        let data = try await request(at: endpoint, path: "api/webhook/\(registration)", json: ["type": "get_config"])
+        let data = try await webhook(at: endpoint, registration: registration, type: "get_config")
         if !data.isEmpty {
           let config = try? JSONSerialization.jsonObject(with: data) as? JSON
           guard let id = config?["hass_device_id"] as? String, !id.isEmpty else {
@@ -1193,7 +1205,7 @@ final class HomeAssistant {
   }
 
   private func saveInstanceID(at endpoint: URL, registration: String) async {
-    guard let data = try? await request(at: endpoint, path: "api/webhook/\(registration)", json: ["type": "get_config"]),
+    guard let data = try? await webhook(at: endpoint, registration: registration, type: "get_config"),
           let config = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
           let id = config["instance_id"] as? String, !id.isEmpty else { return }
     instanceID = id
@@ -1203,6 +1215,59 @@ final class HomeAssistant {
 
   private func saveDoorbells() {
     defaults.set(try? JSONEncoder().encode(doorbells), forKey: "doorbells")
+  }
+
+  /// Sends a Mobile App webhook command, encrypted once this phone holds the registration key,
+  /// and returns the reply decrypted. Plain commands only go out before
+  /// [enableWebhookEncryption] has run for an older registration.
+  private func webhook(at endpoint: URL, registration: String, type: String, data: JSON? = nil) async throws -> Data {
+    var command: JSON = ["type": type]
+    let key = webhookSecret.flatMap(Self.webhookKey)
+    if let key {
+      let plain = try JSONSerialization.data(withJSONObject: data ?? [:])
+      command["encrypted"] = true
+      command["encrypted_data"] = Data(SecretBox.seal(Array(plain), key: key)).base64EncodedString()
+    } else if let data {
+      command["data"] = data
+    }
+    let reply = try await request(at: endpoint, path: "api/webhook/\(registration)", json: command)
+    guard let key, let object = (try? JSONSerialization.jsonObject(with: reply)) as? JSON,
+          object["encrypted"] as? Bool == true else { return reply }
+    guard let sealed = (object["encrypted_data"] as? String).flatMap({ Data(base64Encoded: $0) }),
+          let opened = SecretBox.open(Array(sealed), key: key) else {
+      throw DoorbellCompanionError("Could not read Home Assistant's reply")
+    }
+    return Data(opened)
+  }
+
+  /// Turns on encryption for a registration made by a version without it. False when the
+  /// registration is gone or someone else already enabled it: this phone must register again.
+  private func enableWebhookEncryption(at endpoint: URL, registration: String) async throws -> Bool {
+    let reply: Data
+    do {
+      reply = try await request(at: endpoint, path: "api/webhook/\(registration)", json: ["type": "enable_encryption"])
+    } catch let error as HAHTTPError where [400, 404, 410].contains(error.status) {
+      return false
+    }
+    guard let secret = ((try? JSONSerialization.jsonObject(with: reply)) as? JSON)?["secret"] as? String,
+          Self.webhookKey(secret) != nil else {
+      throw DoorbellCompanionError("Could not secure this phone's Home Assistant registration")
+    }
+    try Self.saveWebhookSecret(secret)
+    webhookSecret = secret
+    return true
+  }
+
+  /// The 32-byte secretbox key: Home Assistant sends it as 64 hex characters.
+  private nonisolated static func webhookKey(_ secret: String) -> [UInt8]? {
+    let chars = Array(secret.utf8)
+    guard chars.count == 2 * SecretBox.keySize else { return nil }
+    var key: [UInt8] = []
+    for i in stride(from: 0, to: chars.count, by: 2) {
+      guard let byte = UInt8(String(decoding: chars[i...i + 1], as: UTF8.self), radix: 16) else { return nil }
+      key.append(byte)
+    }
+    return key
   }
 
   private func request(at url: URL, path: String, token: String? = nil, json: JSON? = nil,
@@ -1285,6 +1350,40 @@ final class HomeAssistant {
       status = SecItemAdd(keychainQuery.merging(attributes) { _, new in new } as CFDictionary, nil)
     }
     guard status == errSecSuccess else { throw DoorbellCompanionError("Could not save Home Assistant sign-in") }
+  }
+
+  private static let webhookSecretQuery: [String: Any] = [
+    kSecClass as String: kSecClassGenericPassword,
+    kSecAttrService as String: "nl.niek.doorbellcompanion.home-assistant",
+    kSecAttrAccount as String: "mobile-app-webhook",
+  ]
+
+  private static func loadWebhookSecret() -> String? {
+    var query = webhookSecretQuery
+    query[kSecReturnData as String] = true
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+          let data = item as? Data else { return nil }
+    return String(data: data, encoding: .utf8)
+  }
+
+  private static func saveWebhookSecret(_ secret: String) throws {
+    let attributes: [String: Any] = [
+      kSecValueData as String: Data(secret.utf8),
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+    var status = SecItemUpdate(webhookSecretQuery as CFDictionary, attributes as CFDictionary)
+    if status == errSecItemNotFound {
+      status = SecItemAdd(webhookSecretQuery.merging(attributes) { _, new in new } as CFDictionary, nil)
+    }
+    guard status == errSecSuccess else { throw DoorbellCompanionError("Could not save this phone's Home Assistant key") }
+  }
+
+  private static func deleteWebhookSecret() throws {
+    let status = SecItemDelete(webhookSecretQuery as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+      throw DoorbellCompanionError("Could not clear this phone's Home Assistant key. Try Disconnect again.")
+    }
   }
 
   private static func deleteCredentials() throws {
@@ -1673,4 +1772,184 @@ final class LocalHomeAssistant {
     guard packet.count >= 12, (packet[packet.startIndex + 2] & 0x80) != 0 else { return false }
     return packet.dropFirst(12).range(of: expected) != nil
   }
+}
+
+// MARK: - Mobile App webhook encryption
+
+/// NaCl `crypto_secretbox` (XSalsa20 and Poly1305), which Home Assistant uses for Mobile App
+/// webhooks once a registration supports encryption. Apple's frameworks have no XSalsa20, so this
+/// follows TweetNaCl, the reference the Android app also uses. Sealed messages are the 24-byte
+/// nonce, the 16-byte tag and the ciphertext, as PyNaCl's `SecretBox.encrypt` returns them.
+enum SecretBox {
+  static let keySize = 32
+  static let nonceSize = 24
+  static let tagSize = 16
+
+  static func seal(_ message: [UInt8], key: [UInt8]) -> [UInt8] {
+    var generator = SystemRandomNumberGenerator()
+    let nonce = (0..<nonceSize).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+    return nonce + seal(message, key: key, nonce: nonce)
+  }
+
+  /// The tag and ciphertext for `message`, without the nonce.
+  static func seal(_ message: [UInt8], key: [UInt8], nonce: [UInt8]) -> [UInt8] {
+    precondition(key.count == keySize && nonce.count == nonceSize)
+    let stream = xsalsa20(count: 32 + message.count, key: key, nonce: nonce)
+    let ciphertext = (0..<message.count).map { message[$0] ^ stream[32 + $0] }
+    return poly1305(ciphertext, key: Array(stream[0..<32])) + ciphertext
+  }
+
+  /// The message inside `sealed` (nonce, tag, ciphertext), or nil when it was not sealed with `key`.
+  static func open(_ sealed: [UInt8], key: [UInt8]) -> [UInt8]? {
+    guard key.count == keySize, sealed.count >= nonceSize + tagSize else { return nil }
+    let nonce = Array(sealed[0..<nonceSize])
+    let tag = Array(sealed[nonceSize..<nonceSize + tagSize])
+    let ciphertext = Array(sealed[(nonceSize + tagSize)...])
+    let stream = xsalsa20(count: 32 + ciphertext.count, key: key, nonce: nonce)
+    let expected = poly1305(ciphertext, key: Array(stream[0..<32]))
+    var difference: UInt8 = 0
+    for i in 0..<tagSize { difference |= expected[i] ^ tag[i] }
+    guard difference == 0 else { return nil }
+    return (0..<ciphertext.count).map { ciphertext[$0] ^ stream[32 + $0] }
+  }
+
+  private static let sigma: [UInt8] = Array("expand 32-byte k".utf8)
+
+  private static func load32(_ b: [UInt8], _ i: Int) -> UInt32 {
+    UInt32(b[i]) | UInt32(b[i + 1]) << 8 | UInt32(b[i + 2]) << 16 | UInt32(b[i + 3]) << 24
+  }
+
+  private static func store32(_ v: UInt32, into out: inout [UInt8], at i: Int) {
+    out[i] = UInt8(truncatingIfNeeded: v)
+    out[i + 1] = UInt8(truncatingIfNeeded: v >> 8)
+    out[i + 2] = UInt8(truncatingIfNeeded: v >> 16)
+    out[i + 3] = UInt8(truncatingIfNeeded: v >> 24)
+  }
+
+  /// The Salsa20 core on a 16-byte input. HSalsa20 (`hash`) returns 32 bytes without the final
+  /// addition; Salsa20 returns the 64-byte block.
+  private static func core(_ input: [UInt8], key: [UInt8], hash: Bool) -> [UInt8] {
+    var j = [UInt32](repeating: 0, count: 16)
+    j[0] = load32(sigma, 0); j[5] = load32(sigma, 4); j[10] = load32(sigma, 8); j[15] = load32(sigma, 12)
+    for i in 0..<4 {
+      j[1 + i] = load32(key, 4 * i)
+      j[11 + i] = load32(key, 16 + 4 * i)
+      j[6 + i] = load32(input, 4 * i)
+    }
+    var x = j
+    func quarter(_ a: Int, _ b: Int, _ c: Int, _ d: Int) {
+      x[b] ^= (x[a] &+ x[d]).rotatedLeft(7)
+      x[c] ^= (x[b] &+ x[a]).rotatedLeft(9)
+      x[d] ^= (x[c] &+ x[b]).rotatedLeft(13)
+      x[a] ^= (x[d] &+ x[c]).rotatedLeft(18)
+    }
+    for _ in 0..<10 {
+      quarter(0, 4, 8, 12); quarter(5, 9, 13, 1); quarter(10, 14, 2, 6); quarter(15, 3, 7, 11)
+      quarter(0, 1, 2, 3); quarter(5, 6, 7, 4); quarter(10, 11, 8, 9); quarter(15, 12, 13, 14)
+    }
+    if hash {
+      var out = [UInt8](repeating: 0, count: 32)
+      for (n, i) in [0, 5, 10, 15, 6, 7, 8, 9].enumerated() { store32(x[i], into: &out, at: 4 * n) }
+      return out
+    }
+    var out = [UInt8](repeating: 0, count: 64)
+    for i in 0..<16 { store32(x[i] &+ j[i], into: &out, at: 4 * i) }
+    return out
+  }
+
+  private static func xsalsa20(count: Int, key: [UInt8], nonce: [UInt8]) -> [UInt8] {
+    let subkey = core(Array(nonce[0..<16]), key: key, hash: true)
+    var block = Array(nonce[16..<24]) + [UInt8](repeating: 0, count: 8)
+    var stream: [UInt8] = []
+    stream.reserveCapacity(count + 64)
+    while stream.count < count {
+      stream += core(block, key: subkey, hash: false)
+      for i in 8..<16 {
+        block[i] &+= 1
+        if block[i] != 0 { break }
+      }
+    }
+    return Array(stream[0..<count])
+  }
+
+  /// Poly1305 with 26-bit limbs (poly1305-donna).
+  private static func poly1305(_ message: [UInt8], key: [UInt8]) -> [UInt8] {
+    let mask: UInt32 = 0x3ff_ffff
+    let r0 = load32(key, 0) & 0x3ff_ffff
+    let r1 = (load32(key, 3) >> 2) & 0x3ff_ff03
+    let r2 = (load32(key, 6) >> 4) & 0x3ff_c0ff
+    let r3 = (load32(key, 9) >> 6) & 0x3f0_3fff
+    let r4 = (load32(key, 12) >> 8) & 0x00f_ffff
+    let s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5
+    var h0: UInt32 = 0, h1: UInt32 = 0, h2: UInt32 = 0, h3: UInt32 = 0, h4: UInt32 = 0
+    var offset = 0
+    while offset < message.count {
+      var block = [UInt8](repeating: 0, count: 17)
+      let length = min(16, message.count - offset)
+      for i in 0..<length { block[i] = message[offset + i] }
+      let hibit: UInt32
+      if length == 16 {
+        hibit = 1 << 24
+      } else {
+        block[length] = 1
+        hibit = 0
+      }
+      offset += length
+      h0 &+= load32(block, 0) & mask
+      h1 &+= (load32(block, 3) >> 2) & mask
+      h2 &+= (load32(block, 6) >> 4) & mask
+      h3 &+= (load32(block, 9) >> 6) & mask
+      h4 &+= (load32(block, 12) >> 8) | hibit
+      func mul(_ a: UInt32, _ b: UInt32) -> UInt64 { UInt64(a) * UInt64(b) }
+      let d0 = mul(h0, r0) + mul(h1, s4) + mul(h2, s3) + mul(h3, s2) + mul(h4, s1)
+      var d1 = mul(h0, r1) + mul(h1, r0) + mul(h2, s4) + mul(h3, s3) + mul(h4, s2)
+      var d2 = mul(h0, r2) + mul(h1, r1) + mul(h2, r0) + mul(h3, s4) + mul(h4, s3)
+      var d3 = mul(h0, r3) + mul(h1, r2) + mul(h2, r1) + mul(h3, r0) + mul(h4, s4)
+      var d4 = mul(h0, r4) + mul(h1, r3) + mul(h2, r2) + mul(h3, r1) + mul(h4, r0)
+      var c = UInt32(truncatingIfNeeded: d0 >> 26); h0 = UInt32(truncatingIfNeeded: d0) & mask
+      d1 += UInt64(c); c = UInt32(truncatingIfNeeded: d1 >> 26); h1 = UInt32(truncatingIfNeeded: d1) & mask
+      d2 += UInt64(c); c = UInt32(truncatingIfNeeded: d2 >> 26); h2 = UInt32(truncatingIfNeeded: d2) & mask
+      d3 += UInt64(c); c = UInt32(truncatingIfNeeded: d3 >> 26); h3 = UInt32(truncatingIfNeeded: d3) & mask
+      d4 += UInt64(c); c = UInt32(truncatingIfNeeded: d4 >> 26); h4 = UInt32(truncatingIfNeeded: d4) & mask
+      h0 &+= c &* 5; c = h0 >> 26; h0 &= mask
+      h1 &+= c
+    }
+    var c = h1 >> 26; h1 &= mask
+    h2 &+= c; c = h2 >> 26; h2 &= mask
+    h3 &+= c; c = h3 >> 26; h3 &= mask
+    h4 &+= c; c = h4 >> 26; h4 &= mask
+    h0 &+= c &* 5; c = h0 >> 26; h0 &= mask
+    h1 &+= c
+    var g0 = h0 &+ 5; c = g0 >> 26; g0 &= mask
+    var g1 = h1 &+ c; c = g1 >> 26; g1 &= mask
+    var g2 = h2 &+ c; c = g2 >> 26; g2 &= mask
+    var g3 = h3 &+ c; c = g3 >> 26; g3 &= mask
+    var g4 = h4 &+ c &- (1 << 26)
+    var select = (g4 >> 31) &- 1
+    g0 &= select; g1 &= select; g2 &= select; g3 &= select; g4 &= select
+    select = ~select
+    h0 = (h0 & select) | g0
+    h1 = (h1 & select) | g1
+    h2 = (h2 & select) | g2
+    h3 = (h3 & select) | g3
+    h4 = (h4 & select) | g4
+    let w0 = h0 | (h1 << 26)
+    let w1 = (h1 >> 6) | (h2 << 20)
+    let w2 = (h2 >> 12) | (h3 << 14)
+    let w3 = (h3 >> 18) | (h4 << 8)
+    var f = UInt64(w0) + UInt64(load32(key, 16))
+    var out = [UInt8](repeating: 0, count: 16)
+    store32(UInt32(truncatingIfNeeded: f), into: &out, at: 0)
+    f = UInt64(w1) + UInt64(load32(key, 20)) + (f >> 32)
+    store32(UInt32(truncatingIfNeeded: f), into: &out, at: 4)
+    f = UInt64(w2) + UInt64(load32(key, 24)) + (f >> 32)
+    store32(UInt32(truncatingIfNeeded: f), into: &out, at: 8)
+    f = UInt64(w3) + UInt64(load32(key, 28)) + (f >> 32)
+    store32(UInt32(truncatingIfNeeded: f), into: &out, at: 12)
+    return out
+  }
+}
+
+private extension UInt32 {
+  func rotatedLeft(_ n: UInt32) -> UInt32 { (self << n) | (self >> (32 - n)) }
 }

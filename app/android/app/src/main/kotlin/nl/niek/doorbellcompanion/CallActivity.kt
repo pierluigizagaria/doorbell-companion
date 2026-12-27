@@ -203,6 +203,7 @@ class CallActivity : Activity() {
 
     private var cameraStatus = ""
     private var cameraLive = false
+    private lateinit var resolutionBadge: TextView
 
     private fun setStatus(text: String, live: Boolean = false) {
         cameraStatus = text
@@ -214,6 +215,15 @@ class CallActivity : Activity() {
         val waiting = answered && cameraLive && !focus.audible
         subtitle.text = if (waiting) getString(R.string.androidLiveAudioPaused) else cameraStatus
         liveDot.setColor(if (cameraLive && !waiting) Color.parseColor("#34C759") else Color.parseColor("#FFB627"))
+    }
+
+    /** Shows the quality of the picture being decoded, from its resolution. */
+    private fun showResolution(width: Int, height: Int) {
+        if (!::resolutionBadge.isInitialized) return
+        val label = VideoBadge.label(width, height)
+        resolutionBadge.text = label
+        resolutionBadge.contentDescription = "$label, ${width}×$height"
+        resolutionBadge.visibility = if (label == null) View.GONE else View.VISIBLE
     }
 
     private fun applyScalingMode() {
@@ -532,6 +542,7 @@ class CallActivity : Activity() {
 
         remoteVideo = VideoTextureView(this).apply {
             onCrop = ::showCrop
+            onResolution = { width, height -> showResolution(width, height) }
         }
         snapshotView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -696,6 +707,29 @@ class CallActivity : Activity() {
                 Gravity.BOTTOM,
             )
         )
+        resolutionBadge = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.04f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 6.dp().toFloat()
+                setColor(Color.argb(140, 15, 17, 21))
+            }
+            setPadding(7.dp(), 3.dp(), 7.dp(), 3.dp())
+            visibility = View.GONE
+        }
+        root.addView(
+            resolutionBadge,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            ).apply {
+                topMargin = 48.dp()
+                marginStart = 16.dp()
+            },
+        )
         cropIndicator = CropIndicator(this)
         root.addView(
             cropIndicator,
@@ -802,6 +836,7 @@ class CallActivity : Activity() {
         retryButton.visibility = View.GONE
         activeCameraEntityId = ""
         refreshActions()
+        if (::resolutionBadge.isInitialized) resolutionBadge.visibility = View.GONE
         snapshotView.visibility = View.GONE
         snapshotView.setImageDrawable(null)
         closeCameraConnection()

@@ -51,7 +51,7 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleDeepLink(intent)
+        if (!consumeOAuthRedirect(intent)) handleDeepLink(intent)
     }
 
     private fun handleDeepLink(intent: Intent?) {
@@ -424,14 +424,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        consumeOAuthRedirect(intent)
-    }
-
     /** Handles Home Assistant's redirect forwarded by [OAuthRedirectActivity]. */
     private fun consumeOAuthRedirect(intent: Intent?): Boolean {
-        val uri = intent?.data?.takeIf { it.scheme == SignInActivity.REDIRECT_SCHEME } ?: return false
+        // Other links on the same scheme, such as doorbell-companion://camera/..., are deep links.
+        val uri = intent?.data?.takeIf { it.scheme == SignInActivity.REDIRECT_SCHEME && it.host == "auth-callback" }
+            ?: return false
         intent.data = null // never handle the same redirect twice, e.g. after recreation
         handleOAuthCallback(uri)
         return true

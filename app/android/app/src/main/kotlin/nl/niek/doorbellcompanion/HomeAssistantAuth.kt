@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import io.flutter.FlutterInjector
 import okhttp3.Call
@@ -81,7 +83,13 @@ data class DoorbellInfo(
     val name: String,
     val ringEntityIds: List<String>,
     val nativeRingEvents: Set<String> = emptySet(),
-)
+    /** Every live camera of the doorbell's device, including [cameraEntityId]. */
+    val streams: List<StreamCamera> = emptyList(),
+) {
+    /** The cameras that can play this doorbell, or just its own when discovery found no others. */
+    val streamCameras: List<StreamCamera>
+        get() = streams.ifEmpty { listOf(StreamCamera(cameraEntityId, StreamChoice.MEDIUM)) }
+}
 
 object HomeAssistantAuth {
     val RELAY_BASE_URL: String = BuildConfig.RELAY_BASE_URL.trimEnd('/')
@@ -793,6 +801,9 @@ object HomeAssistantAuth {
                     .put("name", db.name)
                     .put("ring_entity_ids", JSONArray(db.ringEntityIds))
                     .put("native_ring_events", JSONArray(db.nativeRingEvents))
+                    .put("streams", JSONArray().apply {
+                        for (stream in db.streams) put(JSONObject().put("entity_id", stream.entityId).put("rank", stream.rank))
+                    })
             )
         }
 
@@ -845,23 +856,24 @@ object HomeAssistantAuth {
             editor.putString("ha_ice_servers", it.toString())
             editor.putLong("ha_ice_servers_time", System.currentTimeMillis())
         }
+        val streamCameras = doorbells.flatMap { db -> db.streamCameras.map { it.entityId } }.distinct()
         val twoWayCameras = mutableSetOf<String>()
-        for (db in doorbells) {
-            val capMsg = finalWarmup.capabilityResults[db.cameraEntityId]
-            val supportsTwoWay = twoWayCapability(capMsg) ?: supportsTwoWayAudio(context, db.cameraEntityId)
-            if (supportsTwoWay) twoWayCameras.add(db.cameraEntityId)
+        for (camera in streamCameras) {
+            val capMsg = finalWarmup.capabilityResults[camera]
+            val supportsTwoWay = twoWayCapability(capMsg) ?: supportsTwoWayAudio(context, camera)
+            if (supportsTwoWay) twoWayCameras.add(camera)
         }
         editor.putStringSet("ha_two_way_cameras", twoWayCameras)
         val dataChannels = JSONObject()
-        for (db in doorbells) {
+        for (camera in streamCameras) {
             // Keep the previous label if this camera's config did not arrive before the warmup finished.
-            val configMsg = finalWarmup.clientConfigResults[db.cameraEntityId]
+            val configMsg = finalWarmup.clientConfigResults[camera]
             val label = if (configMsg?.optBoolean("success", false) == true) {
                 configMsg.optJSONObject("result")?.optNonBlankString("dataChannel")
             } else {
-                dataChannel(context, db.cameraEntityId)
+                dataChannel(context, camera)
             }
-            label?.let { dataChannels.put(db.cameraEntityId, it) }
+            label?.let { dataChannels.put(camera, it) }
         }
         editor.putString("ha_data_channels", dataChannels.toString())
         editor.apply()
@@ -935,32 +947,35 @@ object HomeAssistantAuth {
                                 var nextId = phase1Ids.last() + 1
                                 // camera/update_prefs needs an administrator; other users keep the household's setting.
                                 val admin = results[5]?.optJSONObject("result")?.optBoolean("is_admin") == true
-                                for (db in doorbells.takeIf { admin }.orEmpty()) {
-                                    // Keep preload_stream=false so Protect flushes an immediate IDR keyframe on play
+                                val streams = doorbells.flatMap { db -> db.streamCameras.map { it.entityId } }.distinct()
+                                for (camera in streams.takeIf { admin }.orEmpty()) {
+                                    // Keep preload_stream=false on every stream a call may open, so Protect
+                                    // flushes an immediate IDR keyframe on play and battery doorbells can sleep.
                                     webSocket.send(
                                         JSONObject()
                                             .put("id", nextId++)
                                             .put("type", "camera/update_prefs")
-                                            .put("entity_id", db.cameraEntityId)
+                                            .put("entity_id", camera)
                                             .put("preload_stream", false)
                                             .toString()
                                     )
                                 }
-                                for (db in doorbells) {
+                                // Every stream a call may open, so the choice can prefer one with two-way audio.
+                                for (camera in streams) {
                                     val capId = nextId++
-                                    capIds[db.cameraEntityId] = capId
+                                    capIds[camera] = capId
                                     expectedPhase2Ids.add(capId)
                                     webSocket.send(
                                         JSONObject().put("id", capId).put("type", "camera/capabilities")
-                                            .put("entity_id", db.cameraEntityId).toString()
+                                            .put("entity_id", camera).toString()
                                     )
                                     // Some cameras, such as Nest WebRTC models, need a data channel in the offer.
                                     val configId = nextId++
-                                    configIds[db.cameraEntityId] = configId
+                                    configIds[camera] = configId
                                     expectedPhase2Ids.add(configId)
                                     webSocket.send(
                                         JSONObject().put("id", configId).put("type", "camera/webrtc/get_client_config")
-                                            .put("entity_id", db.cameraEntityId).toString()
+                                            .put("entity_id", camera).toString()
                                     )
                                 }
                                 if (expectedPhase2Ids.isEmpty()) latch.countDown()
@@ -1094,7 +1109,11 @@ object HomeAssistantAuth {
             val preferredRings = events.ifEmpty { ringIds }
             val nativeEvents = if (supportsEventTrigger) events.filter { it in ringEvents }.toSet() else emptySet()
             val name = deviceNames[deviceId] ?: friendlyNames[camId] ?: camId
-            doorbells.add(DoorbellInfo(camId, name, preferredRings, nativeEvents))
+            val streams = StreamChoice.streams(
+                cams.map { Triple(it.optString("entity_id"), it.optString("unique_id"), it.optString("translation_key")) },
+                camId,
+            )
+            doorbells.add(DoorbellInfo(camId, name, preferredRings, nativeEvents, streams))
         }
 
         if (doorbells.isEmpty()) {
@@ -1257,16 +1276,57 @@ object HomeAssistantAuth {
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 val rings = o.optJSONArray("ring_entity_ids") ?: JSONArray()
                 val nativeEvents = o.optJSONArray("native_ring_events") ?: JSONArray()
+                val streams = o.optJSONArray("streams") ?: JSONArray()
                 DoorbellInfo(
                     cameraEntityId = o.optString("camera_entity_id"),
                     name = o.optString("name", context.getString(R.string.nativeDoorbell)),
                     ringEntityIds = (0 until rings.length()).map { rings.getString(it) },
                     nativeRingEvents = (0 until nativeEvents.length()).map { nativeEvents.getString(it) }.toSet(),
+                    streams = (0 until streams.length()).mapNotNull { index ->
+                        val stream = streams.optJSONObject(index) ?: return@mapNotNull null
+                        val id = stream.optNonBlankString("entity_id") ?: return@mapNotNull null
+                        StreamCamera(id, stream.optInt("rank", StreamChoice.MEDIUM))
+                    },
                 )
             }
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    fun videoQuality(context: Context): VideoQuality =
+        VideoQuality.of(prefs(context).getString("videoQuality", null))
+
+    fun setVideoQuality(context: Context, quality: VideoQuality) {
+        prefs(context).edit().putString("videoQuality", quality.key).apply()
+    }
+
+    /** Whether any doorbell has more than one stream to choose from. */
+    fun hasStreamChoice(context: Context): Boolean = getSavedDoorbells(context).any { it.streamCameras.size > 1 }
+
+    /** True on mobile data or a hotspot, false on Wi-Fi or Ethernet, null when offline or unknown. */
+    fun isMetered(context: Context): Boolean? {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val network = connectivity.activeNetwork ?: return null
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
+        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    /**
+     * The camera entity to stream for the doorbell [doorbellCamera]. Calls, events and settings
+     * keep using the doorbell's own camera; only the video and talkback come from this one.
+     */
+    fun streamCamera(context: Context, doorbellCamera: String): String {
+        val doorbell = getSavedDoorbells(context).firstOrNull { it.cameraEntityId == doorbellCamera }
+            ?: return doorbellCamera
+        val twoWay = prefs(context).getStringSet("ha_two_way_cameras", emptySet()).orEmpty()
+        val metered = isMetered(context)
+        val quality = videoQuality(context)
+        val chosen = StreamChoice.pick(doorbell.streamCameras, doorbellCamera, twoWay, metered, quality)
+        if (doorbell.streamCameras.size > 1) {
+            Log.i("DoorbellCompanion", "Streaming $chosen for $doorbellCamera (metered=$metered, quality=${quality.key})")
+        }
+        return chosen
     }
 
     fun supportsTwoWayAudio(context: Context, cameraEntityId: String): Boolean =

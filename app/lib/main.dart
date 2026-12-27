@@ -180,6 +180,8 @@ class AppStatus {
     this.microphoneGranted = false,
     this.fullScreenGranted = true,
     this.followMotion = false,
+    this.videoQuality = 'auto',
+    this.hasStreamChoice = false,
     this.pushReady = false,
     this.pushError,
     this.snapshotNotifications,
@@ -203,6 +205,12 @@ class AppStatus {
   final bool microphoneGranted;
   final bool fullScreenGranted;
   final bool followMotion;
+
+  /// `auto` picks a doorbell's stream by network, `high` and `light` always the sharpest or lightest.
+  final String videoQuality;
+
+  /// Whether any doorbell has more than one stream to choose from.
+  final bool hasStreamChoice;
   final bool pushReady;
   final String? pushError;
 
@@ -241,6 +249,8 @@ class AppStatus {
       microphoneGranted: map['microphoneGranted'] == true,
       fullScreenGranted: map['fullScreenGranted'] != false,
       followMotion: map['followMotion'] == true,
+      videoQuality: (map['videoQuality'] as String?) ?? 'auto',
+      hasStreamChoice: map['hasStreamChoice'] == true,
       pushReady: map['pushReady'] == true,
       pushError: map['pushError'] as String?,
       snapshotNotifications: map['snapshotNotifications'] as String?,
@@ -495,6 +505,9 @@ class DoorbellCompanionController extends ChangeNotifier {
   Future<AppMessage?> setFollowMotion(bool enabled) =>
       _updateStatus('setFollowMotion', {'enabled': enabled}, (l10n) => l10n.updateVideoFailed);
 
+  Future<AppMessage?> setVideoQuality(String quality) =>
+      _updateStatus('setVideoQuality', {'quality': quality}, (l10n) => l10n.updateVideoFailed);
+
   Future<AppMessage?> refreshDoorbells() async {
     refreshing = true;
     notifyListeners();
@@ -592,6 +605,41 @@ const _brandBlue = Color(0xFF2F6BFF);
 /// Strips the scheme and trailing slash so URLs read as host names in the UI.
 String _displayUrl(String url) =>
     url.replaceFirst(RegExp(r'^https?://'), '').replaceFirst(RegExp(r'/$'), '');
+
+const videoQualities = ['auto', 'high', 'light'];
+
+String _videoQualityLabel(AppLocalizations l10n, String quality) => switch (quality) {
+  'high' => l10n.videoQualityHigh,
+  'light' => l10n.videoQualityLight,
+  _ => l10n.videoQualityAuto,
+};
+
+Future<String?> _chooseVideoQuality(BuildContext context, String current) {
+  final l10n = AppLocalizations.of(context);
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(l10n.videoQuality),
+      contentPadding: const EdgeInsets.fromLTRB(0, 16, 0, 8),
+      content: RadioGroup<String>(
+        groupValue: current,
+        onChanged: (value) => Navigator.of(ctx).pop(value),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final quality in videoQualities)
+              RadioListTile<String>(
+                value: quality,
+                title: Text(_videoQualityLabel(l10n, quality)),
+                subtitle: quality == 'auto' ? Text(l10n.videoQualityAutoExplanation) : null,
+              ),
+          ],
+        ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(l10n.nativeCancel))],
+    ),
+  );
+}
 
 void _showMessage(BuildContext context, AppMessage message) {
   ScaffoldMessenger.of(context)
@@ -1740,6 +1788,19 @@ class SettingsScreen extends StatelessWidget {
                       if (err != null && context.mounted) _showMessage(context, err);
                     },
                   ),
+                  if (st.hasStreamChoice)
+                    ListTile(
+                      leading: const Icon(Icons.hd_outlined),
+                      title: Text(l10n.videoQuality),
+                      subtitle: Text(_videoQualityLabel(l10n, st.videoQuality)),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        final quality = await _chooseVideoQuality(context, st.videoQuality);
+                        if (quality == null || quality == st.videoQuality) return;
+                        final err = await controller.setVideoQuality(quality);
+                        if (err != null && context.mounted) _showMessage(context, err);
+                      },
+                    ),
                 ],
               ),
               if (st.ringtone != null) ...[

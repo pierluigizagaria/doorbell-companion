@@ -109,6 +109,118 @@ struct HAAction: Codable {
   }
 }
 
+/// One of a doorbell's camera entities that plays live video, with a rough quality rank.
+struct StreamCamera: Codable, Equatable {
+  let camera: String
+  let rank: Int
+  var talkback = false
+  var dataChannel: String?
+}
+
+/// Picks the camera entity to stream for a doorbell. Integrations often expose a doorbell as several
+/// cameras: UniFi Protect as high, medium and low channels, Reolink as clear, balanced and fluent
+/// streams, the SwitchBot integration as a light and an HD one.
+enum StreamChoice {
+  static let high = 3
+  static let medium = 2
+  static let low = 1
+
+  // Words integrations put in stream names: UniFi Protect, Reolink, ONVIF profiles (Dahua,
+  // Hikvision, Amcrest), Tapo and others. Resolutions such as 1080p count too.
+  private static let highWords: Set<String> = [
+    "high", "main", "mainstream", "clear", "hd", "fhd", "qhd", "uhd", "hq", "2k", "4k", "5k", "8k",
+  ]
+  private static let lowWords: Set<String> = ["low", "sub", "substream", "minor", "fluent", "sd", "lq", "lowres"]
+  private static let ignored: Set<String> = ["package", "snapshot", "snapshots"]
+
+  private static func tokens(_ names: String...) -> Set<String> {
+    Set(names.flatMap { $0.lowercased().split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber)) }) }
+      .map(String.init))
+  }
+
+  /// A quality rank from the words that tell a camera apart, higher for sharper video. Nil for cameras
+  /// that aren't the doorbell's live view, such as a package camera or a snapshot entity. UniFi Protect
+  /// numbers its channels in the unique ID: 0 high, 1 medium, 2 low, 3 package.
+  private static func rank(words: Set<String>, uniqueID: String) -> Int? {
+    let unique = uniqueID.lowercased()
+    if !words.isDisjoint(with: ignored) || unique.hasSuffix("_3") { return nil }
+    let lines = words.compactMap { word -> Int? in
+      guard word.hasSuffix("p"), (4...5).contains(word.count) else { return nil }
+      return Int(word.dropLast())
+    }
+    if unique.hasSuffix("_0") || !words.isDisjoint(with: highWords) || lines.contains(where: { $0 >= 1000 }) {
+      return high
+    }
+    if unique.hasSuffix("_2") || !words.isDisjoint(with: lowWords) || lines.contains(where: { $0 < 600 }) {
+      return low
+    }
+    return medium
+  }
+
+  /// The rank of a camera on its own, from all of its names.
+  static func rank(camera: String, uniqueID: String, translationKey: String = "") -> Int? {
+    rank(words: tokens(camera, uniqueID, translationKey), uniqueID: uniqueID)
+  }
+
+  /// The live cameras of one device. Words every camera shares, such as the device name in "Main door",
+  /// say nothing about quality and are ignored. The doorbell's own camera always stays.
+  static func streams(_ entities: [JSON], camera: String) -> [StreamCamera] {
+    let named = entities.compactMap { entity -> (String, String, Set<String>)? in
+      guard let id = entity["entity_id"] as? String else { return nil }
+      let unique = entity["unique_id"] as? String ?? ""
+      return (id, unique, tokens(id, unique, entity["translation_key"] as? String ?? ""))
+    }
+    let shared = named.count > 1 ? named.map(\.2).dropFirst().reduce(named[0].2) { $0.intersection($1) } : []
+    return named.compactMap { id, unique, words in
+      let rank = rank(words: words.subtracting(shared), uniqueID: unique) ?? (id == camera ? medium : nil)
+      return rank.map { StreamCamera(camera: id, rank: $0) }
+    }
+  }
+
+  /// The stream to open. Cameras with two-way audio come first, so the visitor can be answered even
+  /// when only a lighter stream can talk. Among the rest, an unmetered network such as Wi-Fi gets the
+  /// sharpest stream and a metered one, such as mobile data, the lightest. An unknown network keeps
+  /// `fallback`, the camera discovery picked for the doorbell.
+  static func pick(_ streams: [StreamCamera], fallback: String, metered: Bool?, quality: String) -> String {
+    let talking = streams.filter(\.talkback)
+    let candidates = talking.isEmpty ? streams : talking
+    guard let sharpest = candidates.map(\.rank).max(), let lightest = candidates.map(\.rank).min() else {
+      return fallback
+    }
+    let light: Bool
+    switch quality {
+    case "high": light = false
+    case "light": light = true
+    default:
+      guard let metered else {
+        return candidates.first { $0.camera == fallback }?.camera
+          ?? candidates.first { $0.rank == sharpest }!.camera
+      }
+      light = metered
+    }
+    let best = candidates.filter { $0.rank == (light ? lightest : sharpest) }
+    // Among equals keep the doorbell's own camera, then discovery order.
+    return (best.first { $0.camera == fallback } ?? best[0]).camera
+  }
+}
+
+/// Whether the current network costs money, for picking a doorbell stream.
+final class NetworkCost: @unchecked Sendable {
+  static let shared = NetworkCost()
+  private let monitor = NWPathMonitor()
+
+  private init() {
+    monitor.start(queue: DispatchQueue(label: "nl.niek.doorbellcompanion.network-cost"))
+  }
+
+  /// True on mobile data, a hotspot or Low Data Mode, false on Wi-Fi or Ethernet, nil when offline.
+  var metered: Bool? {
+    let path = monitor.currentPath
+    guard path.status == .satisfied else { return nil }
+    return path.isExpensive || path.isConstrained
+  }
+}
+
 struct Doorbell: Codable {
   let camera: String
   let name: String
@@ -120,6 +232,14 @@ struct Doorbell: Codable {
   var dataChannel: String?
   /// Entities shown as buttons on the call screen for this doorbell.
   var actions: [String]?
+  /// Every live camera of the doorbell's device, including `camera`.
+  var streams: [StreamCamera]?
+
+  /// The cameras that can play this doorbell, or just its own when discovery found no others.
+  var streamCameras: [StreamCamera] {
+    if let streams, !streams.isEmpty { return streams }
+    return [StreamCamera(camera: camera, rank: StreamChoice.medium, talkback: talkback, dataChannel: dataChannel)]
+  }
 
   var flutterValue: JSON {
     ["cameraEntityId": camera, "name": name, "enabled": enabled, "actionEntityIds": actions ?? []]
@@ -389,18 +509,53 @@ final class HomeAssistant {
   }
 
   func saveTalkback(_ supported: Bool, camera: String) {
-    guard let index = doorbells.firstIndex(where: { $0.camera == camera }),
-          doorbells[index].talkback != supported else { return }
-    doorbells[index].talkback = supported
-    saveDoorbells()
+    var changed = false
+    for index in doorbells.indices {
+      if doorbells[index].camera == camera, doorbells[index].talkback != supported {
+        doorbells[index].talkback = supported
+        changed = true
+      }
+      for stream in doorbells[index].streams?.indices ?? 0..<0
+      where doorbells[index].streams![stream].camera == camera && doorbells[index].streams![stream].talkback != supported {
+        doorbells[index].streams![stream].talkback = supported
+        changed = true
+      }
+    }
+    if changed { saveDoorbells() }
   }
+
+  /// The camera to stream for `bell` on the current network, with its talkback and data channel.
+  func stream(for bell: Doorbell) -> StreamCamera {
+    let current = selectedDoorbell(camera: bell.camera) ?? bell
+    let streams = current.streamCameras
+    let quality = UserDefaults.standard.string(forKey: "videoQuality") ?? "auto"
+    let metered = NetworkCost.shared.metered
+    let chosen = StreamChoice.pick(streams, fallback: current.camera, metered: metered, quality: quality)
+    if streams.count > 1 {
+      NSLog("Doorbell Companion: streaming %@ for %@ (metered=%@, quality=%@)", chosen, current.camera,
+            metered.map { String($0) } ?? "unknown", quality)
+    }
+    return streams.first { $0.camera == chosen }
+      ?? StreamCamera(camera: current.camera, rank: StreamChoice.medium, talkback: current.talkback,
+                      dataChannel: current.dataChannel)
+  }
+
+  /// Whether any doorbell has more than one stream to choose from.
+  var hasStreamChoice: Bool { doorbells.contains { $0.streamCameras.count > 1 } }
 
   /// Remembers a camera's data channel from a call's client config so the next prebuilt offer includes it.
   func saveDataChannel(_ label: String?, camera: String) {
     var changed = false
-    for index in doorbells.indices where doorbells[index].camera == camera && doorbells[index].dataChannel != label {
-      doorbells[index].dataChannel = label
-      changed = true
+    for index in doorbells.indices {
+      if doorbells[index].camera == camera, doorbells[index].dataChannel != label {
+        doorbells[index].dataChannel = label
+        changed = true
+      }
+      for stream in doorbells[index].streams?.indices ?? 0..<0
+      where doorbells[index].streams![stream].camera == camera && doorbells[index].streams![stream].dataChannel != label {
+        doorbells[index].streams![stream].dataChannel = label
+        changed = true
+      }
     }
     if changed { saveDoorbells() }
   }
@@ -673,45 +828,65 @@ final class HomeAssistant {
     // Phase 2: disable preload_stream (faster IDR keyframe on Protect), warm ICE config, and read capabilities.
     if !discovered.isEmpty {
       var phase2Requests: [(type: String, fields: JSON, required: Bool)] = []
-      // camera/update_prefs needs an administrator; other users keep the household's setting.
-      for bell in discovered where isAdmin {
+      // Every stream a call may open, so the choice can prefer one with two-way audio.
+      var cameras: [String] = []
+      for bell in discovered {
+        for stream in bell.streamCameras where !cameras.contains(stream.camera) { cameras.append(stream.camera) }
+      }
+      // camera/update_prefs needs an administrator; other users keep the household's setting. Every
+      // stream a call may open keeps preload off, so Protect sends a keyframe at once and battery
+      // doorbells can sleep.
+      for camera in cameras where isAdmin {
         phase2Requests.append((
           type: "camera/update_prefs",
-          fields: ["entity_id": bell.camera, "preload_stream": false],
+          fields: ["entity_id": camera, "preload_stream": false],
           required: false
         ))
       }
       let capStartIndex = phase2Requests.count
-      for bell in discovered {
+      for camera in cameras {
         phase2Requests.append((
           type: "camera/capabilities",
-          fields: ["entity_id": bell.camera],
+          fields: ["entity_id": camera],
           required: false
         ))
       }
       let configStartIndex = phase2Requests.count
-      for bell in discovered {
+      for camera in cameras {
         phase2Requests.append((
           type: "camera/webrtc/get_client_config",
-          fields: ["entity_id": bell.camera],
+          fields: ["entity_id": camera],
           required: false
         ))
       }
 
       let phase2 = try await socket.pipeline(phase2Requests)
       var savedICE = false
-      for index in discovered.indices {
-        let cap = phase2[capStartIndex + index] as? JSON
-        discovered[index].talkback = cap?["two_way_audio"] as? Bool
-          ?? selectedDoorbell(camera: discovered[index].camera)?.talkback ?? false
-        let clientConfig = phase2[configStartIndex + index] as? JSON
+      var talkback: [String: Bool] = [:]
+      var dataChannels: [String: String] = [:]
+      for (offset, camera) in cameras.enumerated() {
+        let cap = phase2[capStartIndex + offset] as? JSON
+        talkback[camera] = cap?["two_way_audio"] as? Bool
+        let clientConfig = phase2[configStartIndex + offset] as? JSON
         if !savedICE,
            let servers = (clientConfig?["configuration"] as? JSON)?["iceServers"] as? [JSON] {
           saveICEServers(servers)
           savedICE = true
         }
-        discovered[index].dataChannel = clientConfig?["dataChannel"] as? String
-        discovered[index].enabled = !disabled.contains(discovered[index].camera)
+        dataChannels[camera] = clientConfig?["dataChannel"] as? String
+      }
+      for index in discovered.indices {
+        let previous = selectedDoorbell(camera: discovered[index].camera)
+        let own = discovered[index].camera
+        discovered[index].talkback = talkback[own] ?? previous?.talkback ?? false
+        discovered[index].dataChannel = dataChannels[own]
+        discovered[index].enabled = !disabled.contains(own)
+        for stream in discovered[index].streams?.indices ?? 0..<0 {
+          let camera = discovered[index].streams![stream].camera
+          discovered[index].streams![stream].talkback = talkback[camera]
+            ?? previous?.streams?.first { $0.camera == camera }?.talkback ?? false
+          discovered[index].streams![stream].dataChannel = dataChannels[camera]
+        }
       }
     }
 
@@ -807,8 +982,10 @@ final class HomeAssistant {
       let events = triggers.filter { $0.hasPrefix("event.") }
       let selected = events.isEmpty ? triggers : events
       let native = supportsEventTrigger ? events.filter { ringEvents.contains($0) } : []
-      result.append(Doorbell(camera: camera, name: names[device] ?? friendlyNames[camera] ?? camera,
-                             triggers: selected, nativeRingEvents: native.isEmpty ? nil : native))
+      var bell = Doorbell(camera: camera, name: names[device] ?? friendlyNames[camera] ?? camera,
+                          triggers: selected, nativeRingEvents: native.isEmpty ? nil : native)
+      bell.streams = StreamChoice.streams(cameras[device] ?? [], camera: camera)
+      result.append(bell)
     }
     if result.isEmpty {
       result = (cameras.values.flatMap { $0 } + standalone).compactMap { entity in

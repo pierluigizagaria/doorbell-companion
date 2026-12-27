@@ -97,6 +97,10 @@ import UserNotifications
     case "setFollowMotion":
       UserDefaults.standard.set(arguments["enabled"] as? Bool == true, forKey: "followMotion")
       result(status())
+    case "setVideoQuality":
+      let quality = arguments["quality"] as? String
+      UserDefaults.standard.set(["high", "light"].contains(quality) ? quality : "auto", forKey: "videoQuality")
+      result(status())
     case "setDoorbellEnabled":
       if let camera = arguments["cameraEntityId"] as? String, let enabled = arguments["enabled"] as? Bool {
         home.setEnabled(camera, enabled)
@@ -228,6 +232,8 @@ import UserNotifications
       "globalActionEntityIds": home.globalActions,
       "actionIcons": home.actionIcons,
       "followMotion": UserDefaults.standard.bool(forKey: "followMotion"),
+      "videoQuality": UserDefaults.standard.string(forKey: "videoQuality") ?? "auto",
+      "hasStreamChoice": home.hasStreamChoice,
       "microphoneGranted": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
       "pushReady": pushReady,
     ]

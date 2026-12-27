@@ -259,6 +259,11 @@ class MainActivity : FlutterActivity() {
                     result.success(buildStatusMap())
                 }
 
+                "setVideoQuality" -> {
+                    HomeAssistantAuth.setVideoQuality(this, VideoQuality.of(call.argument<String>("quality")))
+                    result.success(buildStatusMap())
+                }
+
                 "setDoorbellEnabled" -> {
                     val entityId = call.argument<String>("cameraEntityId")
                     val enabled = call.argument<Boolean>("enabled") ?: true
@@ -487,6 +492,8 @@ class MainActivity : FlutterActivity() {
             "actionIcons" to HomeAssistantAuth.getActionIcons(this),
             "lockScreenEntityIds" to HomeAssistantAuth.getLockScreenEntityIds(this).toList(),
             "followMotion" to prefs.getBoolean("followMotion", false),
+            "videoQuality" to HomeAssistantAuth.videoQuality(this).key,
+            "hasStreamChoice" to HomeAssistantAuth.hasStreamChoice(this),
             "notificationsGranted" to notifGranted,
             "microphoneGranted" to micGranted,
             "fullScreenGranted" to fullScreenGranted,

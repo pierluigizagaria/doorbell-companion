@@ -990,7 +990,9 @@ class CallActivity : Activity() {
                     if (status.connected) {
                         audioStatus = status
                         showStatus()
-                    } else {
+                    } else if (!firstFrameRendered) {
+                        // Once video plays, a stream taking over replays its own early "connecting"
+                        // status; the picture on screen is already live, so keep the pill clear.
                         setStatus(getString(status.label))
                     }
                 }

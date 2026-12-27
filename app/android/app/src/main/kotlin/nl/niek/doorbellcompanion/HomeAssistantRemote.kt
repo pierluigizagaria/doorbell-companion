@@ -165,6 +165,8 @@ class HomeAssistantRemote(
     val cameraEntityId: String,
     @Volatile private var ringSnapshotListener: ((Bitmap) -> Unit)? = null,
 ) {
+    /** The doorbell's stream for this network, which may be a sharper or lighter camera than its own. */
+    val streamCameraId: String = HomeAssistantAuth.streamCamera(context, cameraEntityId)
     @Volatile private var onVideo: (VideoTrack) -> Unit = {}
     @Volatile private var onAudioAvailable: () -> Unit = {}
     @Volatile private var status: (Status) -> Unit = {}
@@ -236,7 +238,7 @@ class HomeAssistantRemote(
     private var configMsgId = -1
     private var capabilityMsgId: Int? = null
     private var talkbackListener: ((Boolean) -> Unit)? = null
-    val talkback = HomeAssistantAuth.supportsTwoWayAudio(context, cameraEntityId)
+    val talkback = HomeAssistantAuth.supportsTwoWayAudio(context, streamCameraId)
     private val localCandidates = mutableListOf<IceCandidate>()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
@@ -310,7 +312,7 @@ class HomeAssistantRemote(
     }
 
     fun connect() {
-        timing?.mark("ha_remote_start", "entity=$cameraEntityId")
+        timing?.mark("ha_remote_start", "entity=$streamCameraId doorbell=$cameraEntityId")
         val prefs = HomeAssistantAuth.prefs(context)
         val urls = HomeAssistantAuth.endpoints(context)
         if (urls.isEmpty()) {
@@ -543,7 +545,7 @@ class HomeAssistantRemote(
         val id = msgIdGen.getAndIncrement()
         socket.send(
             JSONObject().put("id", id).put("type", type)
-                .put("entity_id", cameraEntityId).toString()
+                .put("entity_id", streamCameraId).toString()
         )
         return id
     }
@@ -594,7 +596,7 @@ class HomeAssistantRemote(
                     } else if (id == configMsgId) {
                         msg.optJSONObject("result")?.let { result ->
                             // Applies to this call if the peer is not built yet, otherwise to the next call.
-                            HomeAssistantAuth.saveDataChannel(context, cameraEntityId, result.optNonBlankString("dataChannel"))
+                            HomeAssistantAuth.saveDataChannel(context, streamCameraId, result.optNonBlankString("dataChannel"))
                         }
                         val iceArr = msg.optJSONObject("result")
                             ?.optJSONObject("configuration")
@@ -775,7 +777,7 @@ class HomeAssistantRemote(
                     RtpTransceiver.RtpTransceiverInit(audioDirection)
                 )
             }
-            val dataChannelLabel = HomeAssistantAuth.dataChannel(context, cameraEntityId)
+            val dataChannelLabel = HomeAssistantAuth.dataChannel(context, streamCameraId)
             if (dataChannelLabel != null) {
                 // Nest WebRTC cameras need audio, video and data channel sections, in that order.
                 // libwebrtc always puts the data channel section last in the first offer.
@@ -831,7 +833,7 @@ class HomeAssistantRemote(
             JSONObject()
                 .put("id", oid)
                 .put("type", "camera/webrtc/offer")
-                .put("entity_id", cameraEntityId)
+                .put("entity_id", streamCameraId)
                 .put("offer", latestSdp)
                 .toString()
         )
@@ -874,7 +876,7 @@ class HomeAssistantRemote(
             JSONObject()
                 .put("id", msgIdGen.getAndIncrement())
                 .put("type", "camera/webrtc/candidate")
-                .put("entity_id", cameraEntityId)
+                .put("entity_id", streamCameraId)
                 .put("session_id", sid)
                 .put("candidate", candJson)
                 .toString()

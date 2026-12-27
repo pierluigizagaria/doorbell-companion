@@ -11,6 +11,10 @@ private final class NoOpVideoEncoderFactory: NSObject, RTCVideoEncoderFactory {
 @MainActor
 final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   private(set) var bell: Doorbell
+  /// The camera this call streams and talks through: the doorbell's own, or a sharper or lighter
+  /// camera of the same device for this network. Calls, actions and events keep using `bell.camera`.
+  private(set) var stream: String
+  private var streamDataChannel: String?
   private var refreshTalkback: Bool
   private let home: HomeAssistant
   private var audioActive = false
@@ -65,6 +69,10 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     self.bell = bell
     self.home = home
     self.refreshTalkback = refreshTalkback
+    let chosen = home.stream(for: bell)
+    stream = chosen.camera
+    streamDataChannel = chosen.dataChannel
+    self.bell.talkback = chosen.talkback
     super.init()
     let wallMs = Int64(Date().timeIntervalSince1970 * 1000)
     NSLog("Doorbell Companion timing: push_received elapsed_ms=0 wall_ms=%lld event_ms=%lld worker_ms=%lld",
@@ -239,8 +247,8 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     let cachedIce = home.cachedICEServers()
     let prebuiltOffer: Task<(RTCPeerConnection, String), Error>? = cachedIce.map { servers in
       Task {
-        let camera = self.home.selectedDoorbell(camera: self.bell.camera) ?? self.bell
-        return try await self.buildPeerAndOffer(iceServers: servers, dataChannel: camera.dataChannel, attempt: current)
+        return try await self.buildPeerAndOffer(iceServers: servers, dataChannel: self.streamDataChannel,
+                                                attempt: current)
       }
     }
     defer { prebuiltOffer?.cancel() }
@@ -267,17 +275,17 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
       (connection, offerSdp) = try await prebuiltOffer.value
       // Refresh ICE cache in the background while the offer is already in flight.
       configCommandID = try? await socket.sendCommand("camera/webrtc/get_client_config", fields: [
-        "entity_id": bell.camera,
+        "entity_id": stream,
       ])
     } else {
       let config = try await socket.command("camera/webrtc/get_client_config", fields: [
-        "entity_id": bell.camera,
+        "entity_id": stream,
       ]) as? JSON
       try requireAttempt(current)
       let serverData = (config?["configuration"] as? JSON)?["iceServers"] as? [JSON] ?? []
       home.saveICEServers(serverData)
       let dataChannelLabel = config?["dataChannel"] as? String
-      home.saveDataChannel(dataChannelLabel, camera: bell.camera)
+      home.saveDataChannel(dataChannelLabel, camera: stream)
       (connection, offerSdp) = try await buildPeerAndOffer(iceServers: serverData, dataChannel: dataChannelLabel,
                                                            attempt: current)
     }
@@ -288,14 +296,14 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
       localCandidates.removeAll { latestSdp.contains($0.sdp) }
     }
     let offerID = try await socket.sendCommand("camera/webrtc/offer", fields: [
-      "entity_id": bell.camera, "offer": latestSdp,
+      "entity_id": stream, "offer": latestSdp,
     ])
     mark("offer_sent")
 
     // Live View can use a cached offer immediately. Never wait for this optional reply to start video.
     var capabilityID: Int?
     if refreshTalkback {
-      capabilityID = try? await socket.sendCommand("camera/capabilities", fields: ["entity_id": bell.camera])
+      capabilityID = try? await socket.sendCommand("camera/capabilities", fields: ["entity_id": stream])
     }
 
     while !Task.isCancelled {
@@ -319,7 +327,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
             home.saveICEServers(servers)
           }
           // The offer is already in flight, so a changed data channel applies from the next call.
-          home.saveDataChannel(result["dataChannel"] as? String, camera: bell.camera)
+          home.saveDataChannel(result["dataChannel"] as? String, camera: stream)
         }
         continue
       }
@@ -376,7 +384,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
           let result = message["result"] as? JSON,
           let supported = result["two_way_audio"] as? Bool else { return false }
     refreshTalkback = false
-    home.saveTalkback(supported, camera: bell.camera)
+    home.saveTalkback(supported, camera: stream)
     guard bell.talkback != supported else { return false }
     bell.talkback = supported
     return true
@@ -400,7 +408,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
       return
     }
     _ = try await socket.sendCommand("camera/webrtc/candidate", fields: [
-      "entity_id": bell.camera, "session_id": sessionID,
+      "entity_id": stream, "session_id": sessionID,
       "candidate": ["candidate": candidate.sdp, "sdpMid": candidate.sdpMid ?? "0",
                     "sdpMLineIndex": candidate.sdpMLineIndex],
     ])

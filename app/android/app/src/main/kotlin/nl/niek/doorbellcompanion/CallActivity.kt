@@ -988,7 +988,7 @@ class CallActivity : Activity() {
                 runOnUiThread {
                     if (!isCurrent() || ringId != 0L) return@runOnUiThread
                     liveTalkbackChecked = true
-                    HomeAssistantAuth.saveTwoWayAudio(this, entityId, supported)
+                    HomeAssistantAuth.saveTwoWayAudio(this, connection.streamCameraId, supported)
                     if (supported == connection.talkback) return@runOnUiThread
                     // Audio direction is fixed in the offer. Rebuild once without answering again.
                     closeCameraConnection()
@@ -1220,7 +1220,7 @@ class CallActivity : Activity() {
         connection?.setMicMuted(muted)
         connection?.answer(hasMic)
         val needsPermission = shouldRequestMicrophone(hasMic, microphoneRequested, connection?.talkback) {
-            HomeAssistantAuth.supportsTwoWayAudio(this, activeCameraEntityId)
+            HomeAssistantAuth.supportsTwoWayAudio(this, connection?.streamCameraId ?: activeCameraEntityId)
         }
         if (!needsPermission) return
         microphoneRequested = true

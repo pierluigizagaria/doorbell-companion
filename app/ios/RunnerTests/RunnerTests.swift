@@ -4,6 +4,60 @@ import UserNotifications
 import WebRTC
 @testable import Runner
 
+final class StreamChoiceTests: XCTestCase {
+  private func streams(_ cameras: [(String, String)], talking: Set<String> = []) -> [StreamCamera] {
+    StreamChoice.streams(cameras.map { ["entity_id": $0.0, "unique_id": $0.1] }, camera: cameras[0].0)
+      .map { StreamCamera(camera: $0.camera, rank: $0.rank, talkback: talking.contains($0.camera)) }
+  }
+
+  func testWifiGetsTheSharpestStreamAndMobileDataTheLightest() {
+    let unifi = streams([("camera.front_medium", "aa_1"), ("camera.front_high", "aa_0"),
+                         ("camera.front_low", "aa_2"), ("camera.front_package", "aa_3")])
+    XCTAssertEqual(unifi.map(\.rank), [2, 3, 1])
+    XCTAssertEqual(StreamChoice.pick(unifi, fallback: "camera.front_medium", metered: false, quality: "auto"), "camera.front_high")
+    XCTAssertEqual(StreamChoice.pick(unifi, fallback: "camera.front_medium", metered: true, quality: "auto"), "camera.front_low")
+    XCTAssertEqual(StreamChoice.pick(unifi, fallback: "camera.front_medium", metered: nil, quality: "auto"), "camera.front_medium")
+    XCTAssertEqual(StreamChoice.pick(unifi, fallback: "camera.front_medium", metered: true, quality: "high"), "camera.front_high")
+    XCTAssertEqual(StreamChoice.pick(unifi, fallback: "camera.front_medium", metered: false, quality: "light"), "camera.front_low")
+  }
+
+  func testAStreamThatCanTalkWinsOverASharperOne() {
+    let pair = [("camera.front", "AA:BB_camera"), ("camera.front_video_hd", "AA:BB_camera_hd")]
+    XCTAssertEqual(StreamChoice.pick(streams(pair), fallback: "camera.front", metered: false, quality: "auto"),
+                   "camera.front_video_hd")
+    XCTAssertEqual(StreamChoice.pick(streams(pair, talking: ["camera.front"]), fallback: "camera.front",
+                                     metered: false, quality: "auto"), "camera.front")
+    XCTAssertEqual(StreamChoice.pick(streams(pair, talking: ["camera.front", "camera.front_video_hd"]),
+                                     fallback: "camera.front", metered: true, quality: "auto"), "camera.front")
+  }
+
+  func testRanksOnlyTheWordsThatTellADevicesCamerasApart() {
+    let onvif = StreamChoice.streams([
+      ["entity_id": "camera.main_door_mainstream", "unique_id": "onvif_main_door_profile_000"],
+      ["entity_id": "camera.main_door_substream", "unique_id": "onvif_main_door_profile_001"],
+    ], camera: "camera.main_door_substream")
+    XCTAssertEqual(onvif.map(\.rank), [StreamChoice.high, StreamChoice.low])
+    let named = StreamChoice.streams([
+      ["entity_id": "camera.main_door", "unique_id": "abc"],
+      ["entity_id": "camera.main_door_sub", "unique_id": "abc_sub"],
+    ], camera: "camera.main_door")
+    XCTAssertEqual(named.map(\.rank), [StreamChoice.medium, StreamChoice.low])
+    let sized = StreamChoice.streams([
+      ["entity_id": "camera.gate_1080p", "unique_id": "gate_a"],
+      ["entity_id": "camera.gate_720p", "unique_id": "gate_b"],
+      ["entity_id": "camera.gate_360p", "unique_id": "gate_c"],
+    ], camera: "camera.gate_720p")
+    XCTAssertEqual(sized.map(\.rank), [StreamChoice.high, StreamChoice.medium, StreamChoice.low])
+  }
+
+  func testADoorbellWithOneCameraAlwaysUsesIt() {
+    let bell = Doorbell(camera: "camera.door", name: "Door", triggers: [])
+    XCTAssertEqual(bell.streamCameras.map(\.camera), ["camera.door"])
+    XCTAssertEqual(StreamChoice.pick(bell.streamCameras, fallback: "camera.door", metered: true, quality: "light"), "camera.door")
+    XCTAssertEqual(StreamChoice.pick([], fallback: "camera.door", metered: false, quality: "auto"), "camera.door")
+  }
+}
+
 final class RunnerTests: XCTestCase {
   private let ring = "r20261216113200987654123456"
 

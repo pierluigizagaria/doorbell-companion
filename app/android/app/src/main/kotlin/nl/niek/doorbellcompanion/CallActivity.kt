@@ -268,8 +268,10 @@ class CallActivity : Activity() {
         }
         // Restarting the sink resizes the video and recenters it, so keep one that already follows this track.
         if (track != null && motion?.track === track) return
-        motion?.close()
-        motion = track?.let { MotionSink(it, remoteVideo) }
+        // A crop the user placed by hand stays put, also when a sharper stream takes over.
+        val manual = motion?.manual == true
+        motion?.close(recenter = !manual && track == null)
+        motion = track?.let { MotionSink(it, remoteVideo, manual) }
     }
 
     /** Shows the part of the frame on screen on the map, once there is video. */
@@ -764,10 +766,12 @@ class CallActivity : Activity() {
                 marginEnd = 16.dp()
             },
         )
-        // The badge and the crop map sit on the doorbell name's line, whatever the insets and the
-        // map's size.
+        // The badge and the crop map are centered on the doorbell name's capital letters (its first
+        // line), whatever the insets and the map's size.
+        val capBounds = android.graphics.Rect()
         val alignTopRow = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val line = topOverlay.top + title.top + title.height / 2f
+            title.paint.getTextBounds("H", 0, 1, capBounds)
+            val line = topOverlay.top + title.top + title.baseline + capBounds.top / 2f
             for (side in listOf(resolutionBadge, cropIndicator)) {
                 side.translationY = line - side.top - side.height / 2f
             }

@@ -848,7 +848,8 @@ private final class MotionSink: NSObject, RTCVideoRenderer {
   private let available = DispatchSemaphore(value: 1)
   private var nextSample: Int64 = 0
   private var tracker = MotionTracker()
-  var onFocus: (@MainActor (MotionSink, CGPoint) -> Void)?
+  /// The focus, and whether a subject is being followed rather than easing home.
+  var onFocus: (@MainActor (MotionSink, CGPoint, Bool) -> Void)?
 
   func setSize(_ size: CGSize) {}
 
@@ -864,7 +865,8 @@ private final class MotionSink: NSObject, RTCVideoRenderer {
       defer { available.signal() }
       sample(frame, ms: ms)
       let point = CGPoint(x: CGFloat(tracker.x), y: CGFloat(tracker.y))
-      DispatchQueue.main.async { [self] in onFocus?(self, point) }
+      let subject = tracker.tracked != 0
+      DispatchQueue.main.async { [self] in onFocus?(self, point, subject) }
     }
   }
 
@@ -924,6 +926,9 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   private var lastFrame: CFTimeInterval = 0
   // Follow motion waits while the user drags the picture, then picks up again.
   private var heldUntil: CFTimeInterval = 0
+  /// The user moved the crop by hand: it stays put until, after the hold, there is a subject.
+  private var manual = false
+  private var subject = false
   private var resumeTask: Task<Void, Never>?
   private var fillsScreen = true
   private let cropMap = CropMapView()
@@ -1027,10 +1032,11 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     }
     let guide = view.safeAreaLayoutGuide
     NSLayoutConstraint.activate([
-      // The badge and the crop map sit on the doorbell name's line.
-      cropMap.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+      // The badge and the crop map are centered on the doorbell name's capital letters.
+      cropMap.centerYAnchor.constraint(equalTo: title.firstBaselineAnchor, constant: -title.font.capHeight / 2),
       cropMap.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-      resolutionBadge.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+      resolutionBadge.centerYAnchor.constraint(equalTo: title.firstBaselineAnchor,
+                                               constant: -title.font.capHeight / 2),
       resolutionBadge.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
       header.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
       header.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 20),
@@ -1223,11 +1229,13 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     guard motion != nil else { return }
     displayLink?.invalidate()
     displayLink = nil
+    manual = true
     heldUntil = CACurrentMediaTime() + 4
     resumeTask?.cancel()
     resumeTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 4_000_000_000)
-      guard !Task.isCancelled, let self, self.motion != nil else { return }
+      guard !Task.isCancelled, let self, self.motion != nil, self.subject else { return }
+      self.manual = false
       self.startPanLink()
     }
   }
@@ -1249,7 +1257,10 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     heldUntil = 0
     displayLink?.invalidate()
     displayLink = nil
-    pan = MotionPan()
+    // A crop the user placed by hand stays put when following stops.
+    if !manual { pan = MotionPan() }
+    manual = false
+    subject = false
     panViewport = .zero
     if let motion { track?.remove(motion) }
     motion = nil
@@ -1265,9 +1276,14 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     stopMotion()
     guard wanted, let track else { return }
     let sink = MotionSink()
-    sink.onFocus = { [weak self] source, point in
-      guard let self, self.motion === source, point != self.focus else { return }
+    sink.onFocus = { [weak self] source, point, subject in
+      guard let self, self.motion === source, point != self.focus || subject != self.subject else { return }
       self.focus = point
+      self.subject = subject
+      if self.manual {
+        guard subject, CACurrentMediaTime() >= self.heldUntil else { return }
+        self.manual = false
+      }
       self.startPanLink()
     }
     motion = sink
@@ -1347,7 +1363,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     // Resize only when the screen or the frame's shape changes, not for a fit/fill switch.
     if video.bounds.size != size || panViewport != bounds.size {
       panViewport = bounds.size
-      if motion != nil {
+      if motion != nil, !manual {
         let (x, y) = targetOffset(size)
         pan = MotionPan(x: x, y: y, vx: 0, vy: 0)
       }

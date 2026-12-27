@@ -909,7 +909,7 @@ class CallActivity : Activity() {
     }
 
     /** Routes [connection]'s video, audio and status to this screen while it is [haRemote]. */
-    private fun attachCallListeners(connection: HomeAssistantRemote) {
+    private fun attachCallListeners(connection: HomeAssistantRemote, tookOver: Boolean = false) {
         fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
         connection.onVideoStall = { if (isCurrent()) recoverVideo(connection) }
         val currentRingId = ringId
@@ -934,6 +934,9 @@ class CallActivity : Activity() {
             },
             statusListener = { status ->
                 runOnUiThread {
+                    // A stream taking over replays its own early "connecting" status while the
+                    // picture on screen is already live.
+                    if (tookOver && !status.connected) return@runOnUiThread
                     if (isCurrent() && status.shouldDisplay(firstFrameRendered, answered)) {
                         setStatus(getString(status.label), live = status.connected)
                     }
@@ -1025,7 +1028,7 @@ class CallActivity : Activity() {
         updateMotion()
         previous?.close()
         // Replays the sharp stream's track, status and microphone state onto this screen.
-        attachCallListeners(sharper)
+        attachCallListeners(sharper, tookOver = true)
         updateListening()
         if (answered) answerCamera()
     }

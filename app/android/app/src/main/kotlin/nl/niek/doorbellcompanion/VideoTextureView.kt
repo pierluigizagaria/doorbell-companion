@@ -154,6 +154,20 @@ internal class VideoTextureView(context: Context) : TextureView(context), VideoS
         updateTransform()
     }
 
+    /** Moves the frame by a finger drag of [dx] and [dy] pixels, within what overflows the screen. */
+    fun panBy(dx: Float, dy: Float) {
+        val (scaledWidth, scaledHeight) = scaledSize(fillProgress)
+        if (scaledWidth <= 0f || scaledHeight <= 0f) return
+        val (limitX, limitY) = panLimits()
+        setPan(
+            (panX + dx / scaledWidth).coerceIn(-limitX, limitX),
+            (panY + dy / scaledHeight).coerceIn(-limitY, limitY),
+        )
+    }
+
+    /** The current offset from the center, as fractions of the scaled frame. */
+    val pan: Pair<Float, Float> get() = panX to panY
+
     /** Reports the current crop again, for example once the first frame shows. */
     fun refresh() = updateTransform()
 

@@ -685,6 +685,9 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   private var panViewport = CGSize.zero
   private var displayLink: CADisplayLink?
   private var lastFrame: CFTimeInterval = 0
+  // Follow motion waits while the user drags the picture, then picks up again.
+  private var heldUntil: CFTimeInterval = 0
+  private var resumeTask: Task<Void, Never>?
   private var fillsScreen = true
   private let cropMap = CropMapView()
 
@@ -711,6 +714,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     }
     pin(snapshot, to: view)
     view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleContentMode)))
+    view.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragVideo(_:))))
 
     let title = UILabel()
     title.text = call.bell.name
@@ -947,8 +951,43 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     ])
   }
 
+  private func startPanLink() {
+    guard displayLink == nil, CACurrentMediaTime() >= heldUntil else { return }
+    let link = CADisplayLink(target: self, selector: #selector(advancePan(_:)))
+    displayLink = link
+    lastFrame = CACurrentMediaTime()
+    link.add(to: .main, forMode: .common)
+  }
+
+  /// Drags a cropped picture. Follow motion pauses and glides back to the subject a while later.
+  @objc private func dragVideo(_ gesture: UIPanGestureRecognizer) {
+    guard fillsScreen, let video, let size = fillSize() else { return }
+    let moved = gesture.translation(in: view)
+    gesture.setTranslation(.zero, in: view)
+    let limitX = max(0, (size.width - view.bounds.width) / (2 * size.width))
+    let limitY = max(0, (size.height - view.bounds.height) / (2 * size.height))
+    pan.x = Float(max(-limitX, min(limitX, CGFloat(pan.x) + moved.x / size.width)))
+    pan.y = Float(max(-limitY, min(limitY, CGFloat(pan.y) + moved.y / size.height)))
+    pan.vx = 0
+    pan.vy = 0
+    video.transform = videoTransform(size)
+    updateCropMap()
+    guard motion != nil else { return }
+    displayLink?.invalidate()
+    displayLink = nil
+    heldUntil = CACurrentMediaTime() + 4
+    resumeTask?.cancel()
+    resumeTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 4_000_000_000)
+      guard !Task.isCancelled, let self, self.motion != nil else { return }
+      self.startPanLink()
+    }
+  }
+
   @objc private func toggleContentMode() {
     fillsScreen.toggle()
+    // A hand-panned crop starts centered again after fitting the whole picture.
+    if !fillsScreen { pan = MotionPan() }
     updateMotion()
     // Only the transform changes, so Core Animation zooms smoothly between fit and fill.
     UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
@@ -957,6 +996,9 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   }
 
   private func stopMotion() {
+    resumeTask?.cancel()
+    resumeTask = nil
+    heldUntil = 0
     displayLink?.invalidate()
     displayLink = nil
     pan = MotionPan()
@@ -978,12 +1020,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     sink.onFocus = { [weak self] source, point in
       guard let self, self.motion === source, point != self.focus else { return }
       self.focus = point
-      if self.displayLink == nil {
-        let link = CADisplayLink(target: self, selector: #selector(self.advancePan(_:)))
-        self.displayLink = link
-        self.lastFrame = CACurrentMediaTime()
-        link.add(to: .main, forMode: .common)
-      }
+      self.startPanLink()
     }
     motion = sink
     track.add(sink)
@@ -1157,7 +1194,8 @@ private final class ActionShortcut: UIButton {
   required init?(coder: NSCoder) { nil }
 
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    !(gestureRecognizer is UITapGestureRecognizer && gestureRecognizer.view !== self)
+    !((gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UIPanGestureRecognizer) &&
+      gestureRecognizer.view !== self)
   }
 }
 
@@ -1215,7 +1253,8 @@ private final class CallControl: UIControl {
 
   // Keep the parent's tap-to-toggle-fill gesture from swallowing button taps.
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    !(gestureRecognizer is UITapGestureRecognizer && gestureRecognizer.view !== self)
+    !((gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UIPanGestureRecognizer) &&
+      gestureRecognizer.view !== self)
   }
 }
 

@@ -38,6 +38,19 @@ internal class MotionSink(
     private var targetX = 0f
     private var targetY = 0f
     private var lastFrame = 0L
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var heldUntil = 0L
+    private val resume = Runnable {
+        if (closed) return@Runnable
+        // Glide from wherever the finger left the frame back to the subject.
+        val (px, py) = video.pan
+        pan[0] = px
+        pan[1] = py
+        pan[2] = 0f
+        pan[3] = 0f
+        lastFrame = 0L
+        position(animate = true)
+    }
 
     init {
         track.addSink(this)
@@ -47,7 +60,17 @@ internal class MotionSink(
         closed = true
         track.removeSink(this)
         clock.removeFrameCallback(this)
+        main.removeCallbacks(resume)
         video.recenter()
+    }
+
+    /** Stops following while the user pans by hand, and resumes [ms] after the last drag. */
+    fun hold(ms: Long) {
+        heldUntil = SystemClock.uptimeMillis() + ms
+        clock.removeFrameCallback(this)
+        lastFrame = 0L
+        main.removeCallbacks(resume)
+        main.postDelayed(resume, ms)
     }
 
     override fun onFrame(frame: VideoFrame) {
@@ -95,6 +118,7 @@ internal class MotionSink(
 
     // Offsets are fractions of the scaled frame. Only the part that overflows the screen can move.
     private fun position(animate: Boolean) {
+        if (SystemClock.uptimeMillis() < heldUntil) return
         val (limitX, limitY) = video.panLimits()
         targetX = (0.5f - x).coerceIn(-limitX, limitX)
         targetY = (0.5f - y).coerceIn(-limitY, limitY)
@@ -113,7 +137,7 @@ internal class MotionSink(
     }
 
     override fun doFrame(frameTimeNanos: Long) {
-        if (closed) return
+        if (closed || SystemClock.uptimeMillis() < heldUntil) return
         val seconds = (frameTimeNanos - lastFrame).coerceAtLeast(0L) / 1e9f
         val moving = step(pan, targetX, targetY, seconds)
         video.setPan(pan[0], pan[1])

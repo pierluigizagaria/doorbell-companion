@@ -25,7 +25,9 @@ import android.os.Process
 import android.os.SystemClock
 import android.text.TextUtils
 import android.util.Log
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -42,6 +44,8 @@ import org.webrtc.VideoTrack
 
 class CallActivity : Activity() {
     companion object {
+        /** How long Follow motion waits after a drag before it follows again. */
+        private const val FOLLOW_RESUME_MS = 4_000L
         /** Shared by every instance, so a recreated call screen still knows what is in flight. */
         private val pendingActions = PendingActions()
         internal val deepLinkGuard = DeepLinkLaunchGuard()
@@ -216,6 +220,8 @@ class CallActivity : Activity() {
         snapshotView.scaleType = if (fillScreen) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         // The view zooms between fit and fill instead of resizing, so the switch never flashes black.
         remoteVideo.setFill(fillScreen, animate = firstFrameRendered)
+        // A hand-panned crop starts centered again after fitting the whole picture.
+        if (!fillScreen) remoteVideo.setPan(0f, 0f)
         updateMotion()
     }
 
@@ -541,6 +547,20 @@ class CallActivity : Activity() {
             fillScreen = !fillScreen
             applyScalingMode()
         }
+        // Drag to look around a cropped picture. Follow motion pauses and picks up again after a while.
+        val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+
+            override fun onSingleTapUp(e: MotionEvent) = root.performClick()
+
+            override fun onScroll(first: MotionEvent?, e: MotionEvent, dx: Float, dy: Float): Boolean {
+                if (!fillScreen || !firstFrameRendered) return false
+                motion?.hold(FOLLOW_RESUME_MS)
+                remoteVideo.panBy(-dx, -dy)
+                return true
+            }
+        })
+        root.setOnTouchListener { _, event -> gestures.onTouchEvent(event) }
 
         title = TextView(this).apply {
             text = doorbellName

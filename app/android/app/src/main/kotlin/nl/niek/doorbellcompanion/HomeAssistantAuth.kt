@@ -972,19 +972,21 @@ object HomeAssistantAuth {
                                 var nextId = phase1Ids.last() + 1
                                 // camera/update_prefs needs an administrator; other users keep the household's setting.
                                 val admin = results[5]?.optJSONObject("result")?.optBoolean("is_admin") == true
-                                for (db in doorbells.takeIf { admin }.orEmpty()) {
-                                    // Keep preload_stream=false so Protect flushes an immediate IDR keyframe on play
+                                val streams = doorbells.flatMap { db -> db.streamCameras.map { it.entityId } }.distinct()
+                                for (camera in streams.takeIf { admin }.orEmpty()) {
+                                    // Keep preload_stream=false on every stream a call may open, so Protect
+                                    // flushes an immediate IDR keyframe on play and battery doorbells can sleep.
                                     webSocket.send(
                                         JSONObject()
                                             .put("id", nextId++)
                                             .put("type", "camera/update_prefs")
-                                            .put("entity_id", db.cameraEntityId)
+                                            .put("entity_id", camera)
                                             .put("preload_stream", false)
                                             .toString()
                                     )
                                 }
                                 // Every stream a call may open, so the choice can prefer one with two-way audio.
-                                for (camera in doorbells.flatMap { db -> db.streamCameras.map { it.entityId } }.distinct()) {
+                                for (camera in streams) {
                                     val capId = nextId++
                                     capIds[camera] = capId
                                     expectedPhase2Ids.add(capId)

@@ -833,18 +833,20 @@ final class HomeAssistant {
     // Phase 2: disable preload_stream (faster IDR keyframe on Protect), warm ICE config, and read capabilities.
     if !discovered.isEmpty {
       var phase2Requests: [(type: String, fields: JSON, required: Bool)] = []
-      // camera/update_prefs needs an administrator; other users keep the household's setting.
-      for bell in discovered where isAdmin {
-        phase2Requests.append((
-          type: "camera/update_prefs",
-          fields: ["entity_id": bell.camera, "preload_stream": false],
-          required: false
-        ))
-      }
       // Every stream a call may open, so the choice can prefer one with two-way audio.
       var cameras: [String] = []
       for bell in discovered {
         for stream in bell.streamCameras where !cameras.contains(stream.camera) { cameras.append(stream.camera) }
+      }
+      // camera/update_prefs needs an administrator; other users keep the household's setting. Every
+      // stream a call may open keeps preload off, so Protect sends a keyframe at once and battery
+      // doorbells can sleep.
+      for camera in cameras where isAdmin {
+        phase2Requests.append((
+          type: "camera/update_prefs",
+          fields: ["entity_id": camera, "preload_stream": false],
+          required: false
+        ))
       }
       let capStartIndex = phase2Requests.count
       for camera in cameras {

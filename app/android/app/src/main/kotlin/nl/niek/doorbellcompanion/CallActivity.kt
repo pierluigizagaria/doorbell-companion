@@ -38,8 +38,6 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 
 class CallActivity : Activity() {
@@ -90,7 +88,7 @@ class CallActivity : Activity() {
             }
         }
     }
-    private lateinit var remoteVideo: SurfaceViewRenderer
+    private lateinit var remoteVideo: VideoTextureView
     private lateinit var snapshotView: ImageView
     private var backCallback: OnBackInvokedCallback? = null
     private lateinit var retryButton: Button
@@ -133,8 +131,6 @@ class CallActivity : Activity() {
     private var firstFrameRendered = false
     private var fillScreen = true
     private lateinit var cropIndicator: CropIndicator
-    // Rotated frame aspect ratio, written by the render thread.
-    @Volatile private var frameAspect = 0f
     private var sharedCall: SharedCall? = null
     private data class RetainedCall(val shared: SharedCall?, val retryNeeded: Boolean)
     private val audioRetryNeeded get() = answered && focus.playback == CallPlayback.OFF
@@ -230,20 +226,10 @@ class CallActivity : Activity() {
     }
 
     private fun applyScalingMode() {
-        val videoScale = if (fillScreen) {
-            RendererCommon.ScalingType.SCALE_ASPECT_FILL
-        } else {
-            RendererCommon.ScalingType.SCALE_ASPECT_FIT
-        }
-        val imageScale = if (fillScreen) {
-            ImageView.ScaleType.CENTER_CROP
-        } else {
-            ImageView.ScaleType.FIT_CENTER
-        }
-        remoteVideo.setScalingType(videoScale)
-        snapshotView.scaleType = imageScale
+        snapshotView.scaleType = if (fillScreen) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+        // The view zooms between fit and fill instead of resizing, so the switch never flashes black.
+        remoteVideo.setFill(fillScreen, animate = firstFrameRendered)
         updateMotion()
-        showFillCrop()
     }
 
     private fun updateMotion() {
@@ -253,20 +239,13 @@ class CallActivity : Activity() {
         // Restarting the sink resizes the video and recenters it, so keep one that already follows this track.
         if (track != null && motion?.track === track) return
         motion?.close()
-        motion = track?.let { MotionSink(it, remoteVideo) { crop, aspect -> cropIndicator.show(crop, aspect) } }
+        motion = track?.let { MotionSink(it, remoteVideo) }
     }
 
-    /** Shows the centered fill crop on the map. A motion sink reports its own crop as it moves. */
-    private fun showFillCrop() {
+    /** Shows the part of the frame on screen on the map, once there is video. */
+    private fun showCrop(crop: Crop, aspect: Float) {
         if (!::cropIndicator.isInitialized) return
-        val view = remoteVideo.parent as? View
-        if (!fillScreen || !firstFrameRendered || view == null) {
-            cropIndicator.hide()
-            return
-        }
-        if (motion != null) return
-        val aspect = frameAspect
-        cropIndicator.show(Crop.filled(aspect, view.width.toFloat(), view.height.toFloat()), aspect)
+        if (firstFrameRendered) cropIndicator.show(crop, aspect) else cropIndicator.hide()
     }
 
     private fun iconFor(action: ActionInfo): Drawable? {
@@ -552,23 +531,19 @@ class CallActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        remoteVideo = SurfaceViewRenderer(this).apply {
-            setEnableHardwareScaler(true)
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+        remoteVideo = VideoTextureView(this).apply {
+            onCrop = ::showCrop
         }
         snapshotView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
         }
 
-        // WebRTC needs flexible bounds in both dimensions to honor aspect fit.
+        // The video always fills the screen; fit and fill are a transform inside it.
         root.addView(
             remoteVideo,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER,
-            ),
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
         )
         root.addView(
             snapshotView,
@@ -720,9 +695,6 @@ class CallActivity : Activity() {
                 marginEnd = 16.dp()
             },
         )
-        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) showFillCrop()
-        }
 
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { _, insets ->
@@ -891,14 +863,8 @@ class CallActivity : Activity() {
         haRemote = connection
         fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
 
-        remoteVideo.init(WebRtcEngine.egl.eglBaseContext, object : RendererCommon.RendererEvents {
-            override fun onFirstFrameRendered() = Unit
-            override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {
-                frameAspect = if (rotation % 180 == 0) width.toFloat() / height else height.toFloat() / width
-                remoteVideo.post { if (rendererInitialized) showFillCrop() }
-            }
-        })
-        // SurfaceEglRenderer reports onFirstFrameRendered before queuing the draw.
+        remoteVideo.init(WebRtcEngine.egl.eglBaseContext)
+        // EglRenderer can report a first frame before queuing the draw.
         // A zero-scale listener runs once after the buffer swap without reading back a bitmap.
         remoteVideo.addFrameListener({
             remoteVideo.postOnAnimation {
@@ -914,7 +880,7 @@ class CallActivity : Activity() {
                     }.start()
                 }
                 updateMotion()
-                showFillCrop()
+                remoteVideo.refresh()
                 setStatus("", live = true)
             }
         }, 0f)

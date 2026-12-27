@@ -959,7 +959,10 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   @objc private func toggleContentMode() {
     fillsScreen.toggle()
     updateMotion()
-    UIView.animate(withDuration: 0.2) { self.applyContentMode() }
+    // Only the transform changes, so Core Animation zooms smoothly between fit and fill.
+    UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+      self.applyContentMode()
+    }
   }
 
   private func stopMotion() {
@@ -1018,9 +1021,29 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
       link.invalidate()
       displayLink = nil
     }
-    video.center = CGPoint(x: view.bounds.midX + CGFloat(pan.x) * size.width,
-                           y: view.bounds.midY + CGFloat(pan.y) * size.height)
+    video.transform = videoTransform(size)
     updateCropMap()
+  }
+
+  /// The frame's size when it fills the screen. Once the video size is known the video view always
+  /// has this size and fits or pans with a transform, so switching never resizes its drawable.
+  private func fillSize() -> CGSize? {
+    let bounds = view.bounds
+    guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+    let scale = max(bounds.width / videoSize.width, bounds.height / videoSize.height)
+    return CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
+  }
+
+  private func videoTransform(_ size: CGSize) -> CGAffineTransform {
+    let bounds = view.bounds
+    guard fillsScreen else {
+      let fit = min(bounds.width / size.width, bounds.height / size.height)
+      return CGAffineTransform(scaleX: fit, y: fit)
+    }
+    let dx = max(0, (size.width - bounds.width) / 2)
+    let dy = max(0, (size.height - bounds.height) / 2)
+    return CGAffineTransform(translationX: max(-dx, min(dx, CGFloat(pan.x) * size.width)),
+                             y: max(-dy, min(dy, CGFloat(pan.y) * size.height)))
   }
 
   /// Shows the part of the frame on screen, like Home Assistant's minimap while zoomed in.
@@ -1030,34 +1053,32 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
       cropMap.show(nil, aspect: 0)
       return
     }
-    let crop: CGRect
-    if motion != nil {
-      crop = CameraCrop.of(scaled: video.bounds.size, viewport: bounds.size,
-                           offset: CGPoint(x: video.center.x - bounds.midX, y: video.center.y - bounds.midY))
-    } else {
-      crop = CameraCrop.filled(aspect: videoSize.width / videoSize.height, viewport: bounds.size)
-    }
+    let shape = video.transform
+    let shown = CGSize(width: video.bounds.width * shape.a, height: video.bounds.height * shape.d)
+    let crop = CameraCrop.of(scaled: shown, viewport: bounds.size, offset: CGPoint(x: shape.tx, y: shape.ty))
     cropMap.show(crop, aspect: videoSize.width / videoSize.height)
   }
 
   private func positionVideo() {
     let bounds = view.bounds
     defer { updateCropMap() }
-    guard motion != nil else {
-      video?.frame = bounds
+    guard let video else { return }
+    guard let size = fillSize() else {
+      video.transform = .identity
+      video.frame = bounds
       return
     }
-    let scale = max(bounds.width / videoSize.width, bounds.height / videoSize.height)
-    let width = max(bounds.width, videoSize.width * scale)
-    let height = max(bounds.height, videoSize.height * scale)
-    let size = CGSize(width: width, height: height)
-    guard panViewport != bounds.size || video?.bounds.size != size else { return }
-    panViewport = bounds.size
-    let (x, y) = targetOffset(size)
-    pan = MotionPan(x: x, y: y, vx: 0, vy: 0)
-    video?.frame = CGRect(x: bounds.midX - width / 2 + CGFloat(x) * width,
-                          y: bounds.midY - height / 2 + CGFloat(y) * height,
-                          width: width, height: height)
+    // Resize only when the screen or the frame's shape changes, not for a fit/fill switch.
+    if video.bounds.size != size || panViewport != bounds.size {
+      panViewport = bounds.size
+      if motion != nil {
+        let (x, y) = targetOffset(size)
+        pan = MotionPan(x: x, y: y, vx: 0, vy: 0)
+      }
+      video.bounds = CGRect(origin: .zero, size: size)
+      video.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+    video.transform = videoTransform(size)
   }
 
   private func applyContentMode() {

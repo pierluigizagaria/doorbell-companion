@@ -31,8 +31,13 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   private var snapshotTask: Task<Void, Never>?
   private var attempt = 0
   private var automaticRetryUsed = false
-  /// True for a sharper stream playing off screen, with no audio, until the call switches to it.
-  private let isCompanion: Bool
+  /// True for a stream playing off screen, with no audio, until the call switches to it.
+  private var offScreen: Bool
+  /// Whether the companion must be sharper than the picture on screen to take over: false when it
+  /// reopens the same stream because the picture froze.
+  private var companionMustBeSharper = true
+  /// Fresh connections opened because the picture froze, so a broken stream can't loop forever.
+  private var recoveries = 0
   /// The sharper stream opened alongside this one, before it takes over.
   private var companion: CameraCall?
   /// The sharper stream this call switched to. This call then mirrors its state and forwards to it.
@@ -44,8 +49,6 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   var onStall: (() -> Void)?
   private var healthTask: Task<Void, Never>?
   private var health = VideoHealth()
-  // One automatic restart when video stalls, so a broken stream can't loop.
-  private var stallRestartUsed = false
   private(set) var iceConnected = false
   private var sessionID: String?
   private var localCandidates: [RTCIceCandidate] = []
@@ -87,7 +90,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     self.bell = bell
     self.home = home
     self.refreshTalkback = refreshTalkback
-    isCompanion = companion
+    offScreen = companion
     let chosen = forced ?? home.streamPlan(for: bell).first
     stream = chosen.camera
     streamDataChannel = chosen.dataChannel
@@ -166,10 +169,30 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   /// either way, and the call switches to it once its frames keep coming. Only one connection ever
   /// carries the microphone: two would mix at the doorbell.
   private func startCompanionIfNeeded() {
-    guard !isCompanion, companion == nil, takenOver == nil,
+    guard !offScreen, companion == nil, takenOver == nil,
           let sharper = home.streamPlan(for: bell).upgrade, sharper.camera != stream else { return }
-    let child = CameraCall(bell: bell, home: home, stream: sharper, companion: true)
+    openCompanion(sharper, mustBeSharper: true)
+  }
+
+  /// The picture on screen froze although the connection is up. A fresh connection to the same
+  /// stream opens alongside and takes over once it plays; until then the last frame and the call's
+  /// audio stay as they are.
+  private func recoverVideo() {
+    guard !offScreen, companion == nil, recoveries < 3 else { return }
+    recoveries += 1
+    let shown = takenOver?.stream ?? stream
+    NSLog("Doorbell Companion: reopening %@ after the picture froze", shown)
+    mark("video_recovery_start")
+    let camera = (home.selectedDoorbell(camera: bell.camera) ?? bell).streamCameras.first { $0.camera == shown }
+      ?? StreamCamera(camera: shown, rank: StreamChoice.medium, talkback: bell.talkback,
+                      dataChannel: streamDataChannel)
+    openCompanion(camera, mustBeSharper: false)
+  }
+
+  private func openCompanion(_ camera: StreamCamera, mustBeSharper: Bool) {
+    let child = CameraCall(bell: bell, home: home, stream: camera, companion: true)
     companion = child
+    companionMustBeSharper = mustBeSharper
     child.onStall = { [weak self, weak child] in
       guard let self, let child, self.companion === child else { return }
       self.dropCompanion("stalled")
@@ -202,9 +225,9 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   }
 
   private func promote(_ child: CameraCall, pixels: Int) {
-    guard companion === child, takenOver == nil else { return }
+    guard companion === child else { return }
     // A sharp camera that fell back to its light picture gains nothing.
-    guard pixels > shownFrames?.pixels ?? 0 else {
+    guard !companionMustBeSharper || pixels > shownFrames?.pixels ?? 0 else {
       dropCompanion("not sharper")
       return
     }
@@ -217,13 +240,20 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     companion = nil
     NSLog("Doorbell Companion: switched to %@", child.stream)
     mark("upgrade_shown")
-    // Close the light stream first so its microphone is gone before the sharp one gets it.
+    // Close the stream on screen first so its microphone is gone before the new one gets it.
     let keep = video
-    resetConnection()
+    if let previous = takenOver {
+      previous.didChange = nil
+      previous.onStall = nil
+      previous.close()
+    } else {
+      resetConnection()
+    }
     video = keep
     takenOver = child
     stream = child.stream
-    child.onStall = nil
+    // From now on a freeze of the new stream reopens it alongside, like the one before.
+    child.onStall = { [weak self] in self?.recoverVideo() }
     child.adopt(answered: answered, audioActive: audioActive, muted: muted)
     child.didChange = { [weak self] in self?.mirror() }
     mirror()
@@ -234,9 +264,8 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     self.answered = answered
     self.audioActive = audioActive
     self.muted = muted
+    offScreen = false
     remoteAudio?.isEnabled = true
-    // From now on stalls reopen this connection like any shown stream.
-    onStall = nil
     updateAudioSession()
   }
 
@@ -297,28 +326,13 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   }
 
   private func onHealth(_ event: VideoHealth.Event) {
-    let sharpest = home.isSharpestStream(stream, of: bell)
     switch event {
     case .bitrate:
       NSLog("Doorbell Companion: video bitrate %ld kbps on %@", health.kbps, stream)
     case .stall:
       NSLog("Doorbell Companion: video stalled on %@", stream)
-      if sharpest { StreamSpeed.recordStall() }
-      if let onStall {
-        onStall()
-        return
-      }
-      // Reopen frozen video while nobody is talking: Live View, or a ring not answered yet. The stall
-      // is remembered, so a sharp stream that froze reopens as the light one.
-      guard !answered, !stallRestartUsed else { return }
-      stallRestartUsed = true
-      mark("video_stall_restart")
-      resetConnection()
-      let chosen = home.streamPlan(for: bell).first
-      stream = chosen.camera
-      streamDataChannel = chosen.dataChannel
-      bell.talkback = chosen.talkback
-      reconnect()
+      // A companion reports to the call that opened it; the call on screen reopens its stream.
+      if let onStall { onStall() } else { recoverVideo() }
     }
   }
 
@@ -630,7 +644,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
 
   private func updateAudioSession() {
     // A companion off screen leaves the shared audio session to the stream on screen.
-    guard !isCompanion || onStall == nil else { return }
+    guard !offScreen else { return }
     // The iOS audio unit handles both input and output. CallKit activation
     // alone must never start it for a still-ringing call.
     RTCAudioSession.sharedInstance().isAudioEnabled = answered && audioActive
@@ -765,7 +779,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
         guard let self, self.connection === peerConnection else { return }
         self.remoteAudio = audio
         // A companion off screen must not play the doorbell's sound a second time.
-        if self.isCompanion, self.onStall != nil { audio.isEnabled = false }
+        if self.offScreen { audio.isEnabled = false }
       }
       return
     }
@@ -773,7 +787,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     Task { @MainActor [weak self] in
       guard let self, self.connection === peerConnection else { return }
       self.video = track
-      if !self.isCompanion, self.takenOver == nil {
+      if !self.offScreen, self.takenOver == nil {
         if let old = self.shownFrames { old.track?.remove(old) }
         let counter = FrameCounter(track: track)
         self.shownFrames = counter

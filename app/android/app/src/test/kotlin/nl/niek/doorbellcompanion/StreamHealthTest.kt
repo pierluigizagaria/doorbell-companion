@@ -1,21 +1,10 @@
 package nl.niek.doorbellcompanion
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class StreamSpeedTest {
-    private val now = 1_000_000_000L
-
-    @Test
-    fun `a stall keeps the network on the light stream for a while`() {
-        assertFalse(StreamSpeed.recentlyStalled(null, now))
-        assertFalse(StreamSpeed.recentlyStalled(0L, now))
-        assertTrue(StreamSpeed.recentlyStalled(now - 60_000, now))
-        assertFalse(StreamSpeed.recentlyStalled(now - StreamSpeed.STALL_MEMORY_MS, now))
-    }
-
+class StreamHealthTest {
     @Test
     fun `video health reports the bitrate and a stall`() {
         val health = VideoHealth()
@@ -37,7 +26,12 @@ class StreamSpeedTest {
         events.clear()
         repeat(3) { tick(playing = false) }
         assertEquals(listOf(VideoHealth.Event.STALL), events.map { it.second })
-        assertTrue(events.single().first - 24_000 >= 4_000)
+        assertTrue(events.single().first - 24_000 >= 5_000)
+        // Playing again and freezing again is a new stall.
+        events.clear()
+        repeat(2) { tick(playing = true) }
+        repeat(3) { tick(playing = false) }
+        assertEquals(listOf(VideoHealth.Event.STALL), events.map { it.second })
     }
 
     @Test

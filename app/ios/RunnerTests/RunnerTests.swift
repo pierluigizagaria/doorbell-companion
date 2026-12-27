@@ -58,16 +58,7 @@ final class StreamChoiceTests: XCTestCase {
   }
 }
 
-final class StreamSpeedTests: XCTestCase {
-  private let now: Double = 1_000_000
-
-  func testAStallKeepsTheNetworkOnTheLightStreamForAWhile() {
-    XCTAssertFalse(StreamSpeed.recentlyStalled(nil, now: now))
-    XCTAssertFalse(StreamSpeed.recentlyStalled(0, now: now))
-    XCTAssertTrue(StreamSpeed.recentlyStalled(now - 60, now: now))
-    XCTAssertFalse(StreamSpeed.recentlyStalled(now - StreamSpeed.stallMemory, now: now))
-  }
-
+final class StreamHealthTests: XCTestCase {
   func testVideoHealthReportsBitrateAndStall() {
     var health = VideoHealth()
     var t: Double = 0
@@ -85,6 +76,14 @@ final class StreamSpeedTests: XCTestCase {
     events = []
     for _ in 0..<3 {
       t += 2
+      events += health.sample(bytes: bytes, frames: frames, now: t)
+    }
+    XCTAssertEqual(events, [.stall])
+    // Playing again and freezing again is a new stall.
+    events = []
+    for playing in [true, true, false, false, false] {
+      t += 2
+      if playing { frames += 26 }
       events += health.sample(bytes: bytes, frames: frames, now: t)
     }
     XCTAssertEqual(events, [.stall])

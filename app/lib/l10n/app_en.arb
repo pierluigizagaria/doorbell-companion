@@ -110,7 +110,7 @@
   "followMotionExplanation": "Keep nearby movement in view when video fills the screen.",
   "videoQuality": "Video quality",
   "videoQualityAuto": "Automatic",
-  "videoQualityAutoExplanation": "Starts with the lightest stream and switches to the sharpest once it plays smoothly. On a network where it froze, the light one stays for 30 minutes.",
+  "videoQualityAutoExplanation": "Opens the light and the sharp stream together, shows the first that plays and switches to the sharp one as soon as it does.",
   "@videoQualityAutoExplanation": {"description": "How the automatic choice picks one of a doorbell's camera streams."},
   "videoQualityHigh": "Always the sharpest",
   "videoQualityLight": "Always the lightest",

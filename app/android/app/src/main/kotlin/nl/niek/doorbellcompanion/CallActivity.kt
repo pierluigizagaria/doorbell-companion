@@ -46,6 +46,8 @@ class CallActivity : Activity() {
     companion object {
         /** How long a sharper stream may take to play before the light one stays. */
         private const val UPGRADE_TIMEOUT_MS = 20_000L
+        /** Fresh connections a single view may open because its picture froze. */
+        private const val MAX_RECOVERIES = 3
         /** Shared by every instance, so a recreated call screen still knows what is in flight. */
         private val pendingActions = PendingActions()
         internal val deepLinkGuard = DeepLinkLaunchGuard()
@@ -122,6 +124,7 @@ class CallActivity : Activity() {
     private var upgrade: HomeAssistantRemote? = null
     private var upgradeTrack: VideoTrack? = null
     private var upgradeWatch: FrameWatch? = null
+    private var upgradeMustBeSharper = true
     private val upgradeTimeout = Runnable { dropUpgrade("no stable video") }
     private var motion: MotionSink? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -145,8 +148,8 @@ class CallActivity : Activity() {
     private data class RetainedCall(val shared: SharedCall?, val retryNeeded: Boolean)
     private val audioRetryNeeded get() = answered && focus.playback == CallPlayback.OFF
     private var answered = false
-    // One automatic restart when video stalls, so a broken stream can't loop.
-    private var stallRestartUsed = false
+    // Fresh connections opened because the picture froze, so a broken stream can't loop forever.
+    private var recoveries = 0
     private var muted = false
     private var ringId: Long = 0L
     private val backgroundAction get() = CallBackgroundAction.forSession(
@@ -908,16 +911,7 @@ class CallActivity : Activity() {
     /** Routes [connection]'s video, audio and status to this screen while it is [haRemote]. */
     private fun attachCallListeners(connection: HomeAssistantRemote) {
         fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
-        connection.onVideoStall = {
-            // Reopen frozen video while nobody is talking: Live View, or a ring not answered yet.
-            // The stall is remembered, so a sharp stream that froze reopens as the light one.
-            if (isCurrent() && !stallRestartUsed && (!answered || ringId == 0L)) {
-                stallRestartUsed = true
-                timing?.mark("video_stall_restart")
-                closeCameraConnection()
-                reconnectCamera()
-            }
-        }
+        connection.onVideoStall = { if (isCurrent()) recoverVideo(connection) }
         val currentRingId = ringId
         connection.attachListeners(
             audioListener = {
@@ -982,8 +976,9 @@ class CallActivity : Activity() {
      * Plays [sharper] off screen, with no audio either way, and switches to it once its frames keep
      * coming. Only one connection ever carries the microphone: two would mix at the doorbell.
      */
-    private fun startUpgrade(sharper: HomeAssistantRemote, connect: Boolean) {
+    private fun startUpgrade(sharper: HomeAssistantRemote, connect: Boolean, requireSharper: Boolean = true) {
         upgrade = sharper
+        upgradeMustBeSharper = requireSharper
         sharper.onVideoStall = { if (upgrade === sharper) dropUpgrade("stalled") }
         sharper.attachListeners(
             videoListener = { track ->
@@ -1008,7 +1003,7 @@ class CallActivity : Activity() {
     private fun promoteUpgrade(sharper: HomeAssistantRemote, pixels: Int) {
         if (upgrade !== sharper || isDestroyed || isFinishing || !rendererInitialized) return
         // A sharp camera that fell back to its light picture gains nothing.
-        if (pixels <= (shownWatch?.pixels ?: 0)) {
+        if (upgradeMustBeSharper && pixels <= (shownWatch?.pixels ?: 0)) {
             dropUpgrade("not sharper")
             return
         }
@@ -1033,6 +1028,20 @@ class CallActivity : Activity() {
         attachCallListeners(sharper)
         updateListening()
         if (answered) answerCamera()
+    }
+
+    /**
+     * The picture on screen froze although the connection is up. A fresh connection to the same
+     * stream opens alongside and takes over once it plays; until then the last frame and the call's
+     * audio stay as they are.
+     */
+    private fun recoverVideo(frozen: HomeAssistantRemote) {
+        if (upgrade != null || recoveries >= MAX_RECOVERIES || isDestroyed || isFinishing) return
+        recoveries++
+        timing?.mark("video_recovery_start", "entity=${frozen.streamCameraId}")
+        Log.i("DoorbellCompanion", "Reopening ${frozen.streamCameraId} after the picture froze")
+        val fresh = HomeAssistantRemote(applicationContext, frozen.cameraEntityId, stream = frozen.streamCameraId, loadsSnapshot = false)
+        startUpgrade(fresh, connect = true, requireSharper = false)
     }
 
     private fun dropUpgrade(reason: String) {

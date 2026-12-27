@@ -4,9 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.SystemClock
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.util.Log
 import io.flutter.FlutterInjector
 import okhttp3.Call
@@ -1330,44 +1327,32 @@ object HomeAssistantAuth {
     /** Whether any doorbell has more than one stream to choose from. */
     fun hasStreamChoice(context: Context): Boolean = getSavedDoorbells(context).any { it.streamCameras.size > 1 }
 
-    /** True on mobile data or a hotspot, false on Wi-Fi or Ethernet, null when offline or unknown. */
-    fun isMetered(context: Context): Boolean? {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        val network = connectivity.activeNetwork ?: return null
-        val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
-        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-    }
-
     /**
-     * The camera entity to stream for the doorbell [doorbellCamera]. Calls, events and settings
-     * keep using the doorbell's own camera; only the video and talkback come from this one.
+     * The streams to open for the doorbell [doorbellCamera]: [StreamPlan.first] shows at once, and
+     * [StreamPlan.upgrade], when the doorbell has a sharper stream, opens alongside and takes over
+     * once it plays. Calls, events and settings keep using the doorbell's own camera.
      */
-    fun streamCamera(context: Context, doorbellCamera: String): String {
+    fun streamPlan(context: Context, doorbellCamera: String): StreamPlan {
         val doorbell = getSavedDoorbells(context).firstOrNull { it.cameraEntityId == doorbellCamera }
-            ?: return doorbellCamera
+            ?: return StreamPlan(doorbellCamera, null)
         val twoWay = prefs(context).getStringSet("ha_two_way_cameras", emptySet()).orEmpty()
         val quality = videoQuality(context)
-        val network = StreamSpeed.networkKey(context)
-        val sharpest = doorbell.streamCameras.maxByOrNull { it.rank }?.entityId
-        val sharp = network?.let {
-            StreamSpeed.wantsSharp(
-                StreamSpeed.history(context, it),
-                sharpest?.let { camera -> StreamSpeed.bitrate(context, camera) },
-                System.currentTimeMillis(),
-            )
+        val streams = doorbell.streamCameras
+        val lightest = StreamChoice.pick(streams, doorbellCamera, twoWay, true, VideoQuality.AUTO)
+        val sharpest = StreamChoice.pick(streams, doorbellCamera, twoWay, false, VideoQuality.AUTO)
+        val stalled = quality == VideoQuality.AUTO && StreamSpeed.recentlyStalled(context)
+        val plan = when {
+            quality == VideoQuality.LIGHT || stalled -> StreamPlan(lightest, null)
+            else -> StreamPlan(lightest, sharpest.takeIf { it != lightest })
         }
-        // Without a measurement yet, Wi-Fi tries the sharp stream and mobile data the light one.
-        val metered = isMetered(context)
-        val light = sharp?.not() ?: metered
-        val chosen = StreamChoice.pick(doorbell.streamCameras, doorbellCamera, twoWay, light, quality)
-        if (doorbell.streamCameras.size > 1) {
+        if (streams.size > 1) {
             Log.i(
                 "DoorbellCompanion",
-                "Streaming $chosen for $doorbellCamera (network=${network?.substringBefore(':')}, " +
-                    "measured=${sharp?.let { if (it) "sharp" else "light" } ?: "none"}, metered=$metered, quality=${quality.key})",
+                "Streams for $doorbellCamera: ${plan.first} then ${plan.upgrade ?: "none"} " +
+                    "(quality=${quality.key}, recent stall=$stalled)",
             )
         }
-        return chosen
+        return plan
     }
 
     /** Whether [camera] is the sharpest of [doorbellCamera]'s streams, when it has a lighter one. */
@@ -1795,12 +1780,7 @@ object HomeAssistantAuth {
         val endpoint = urls.singleOrNull() ?: firstReachableEndpoint(urls, token) ?: return null
         val request = haRequest(endpoint, token, "/api/camera_proxy/$camera").build()
         return httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            val started = SystemClock.elapsedRealtime()
-            response.body?.bytes()?.also { bytes ->
-                StreamSpeed.probeKbps(bytes.size, SystemClock.elapsedRealtime() - started)
-                    ?.let { StreamSpeed.recordProbe(context, it) }
-            }
+            if (response.isSuccessful) response.body?.bytes() else null
         }
     }
 

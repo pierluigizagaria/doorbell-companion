@@ -120,39 +120,50 @@ object WebRtcEngine {
 object HomeAssistantPrewarm {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var pending: HomeAssistantRemote? = null
+    // A sharper stream warming up alongside, which the call screen switches to once it plays.
+    @Volatile private var pendingUpgrade: HomeAssistantRemote? = null
     private val timeoutRunnable = Runnable { cancel() }
 
     @Synchronized
     fun start(context: Context, cameraEntityId: String, ringSnapshotListener: ((Bitmap) -> Unit)? = null) {
         pending?.close()
+        pendingUpgrade?.close()
+        val app = context.applicationContext
+        val plan = HomeAssistantAuth.streamPlan(app, cameraEntityId)
         val remote = HomeAssistantRemote(
-            context.applicationContext, cameraEntityId, ringSnapshotListener = ringSnapshotListener,
+            app, cameraEntityId, ringSnapshotListener = ringSnapshotListener, stream = plan.first,
         )
         pending = remote
+        pendingUpgrade = plan.upgrade?.let { HomeAssistantRemote(app, cameraEntityId, stream = it, loadsSnapshot = false) }
         main.removeCallbacks(timeoutRunnable)
         main.postDelayed(timeoutRunnable, RingNotification.RING_TIMEOUT_MS)
         remote.connect()
+        pendingUpgrade?.connect()
     }
 
+    /** The warm connection for [expectedCameraEntityId] and its sharper companion, if any. */
     @Synchronized
-    fun take(expectedCameraEntityId: String?): HomeAssistantRemote? {
+    fun take(expectedCameraEntityId: String?): Pair<HomeAssistantRemote, HomeAssistantRemote?>? {
         val current = pending ?: return null
+        val upgrade = pendingUpgrade
+        pending = null
+        pendingUpgrade = null
+        main.removeCallbacks(timeoutRunnable)
         if (expectedCameraEntityId != null && current.cameraEntityId != expectedCameraEntityId) {
             current.close()
-            pending = null
-            main.removeCallbacks(timeoutRunnable)
+            upgrade?.close()
             return null
         }
-        pending = null
-        main.removeCallbacks(timeoutRunnable)
-        return current
+        return current to upgrade
     }
 
     @Synchronized
     fun cancel() {
         main.removeCallbacks(timeoutRunnable)
         pending?.close()
+        pendingUpgrade?.close()
         pending = null
+        pendingUpgrade = null
     }
 }
 
@@ -164,9 +175,12 @@ class HomeAssistantRemote(
     private val context: Context,
     val cameraEntityId: String,
     @Volatile private var ringSnapshotListener: ((Bitmap) -> Unit)? = null,
+    stream: String? = null,
+    /** False for a sharper stream opened alongside one already showing the doorbell's snapshot. */
+    private val loadsSnapshot: Boolean = true,
 ) {
-    /** The doorbell's stream for this network, which may be a sharper or lighter camera than its own. */
-    val streamCameraId: String = HomeAssistantAuth.streamCamera(context, cameraEntityId)
+    /** The camera whose video and talkback this connection carries; the doorbell's own by default plan. */
+    val streamCameraId: String = stream ?: HomeAssistantAuth.streamPlan(context, cameraEntityId).first
     @Volatile private var onVideo: (VideoTrack) -> Unit = {}
     @Volatile private var onAudioAvailable: () -> Unit = {}
     @Volatile private var status: (Status) -> Unit = {}
@@ -269,11 +283,8 @@ class HomeAssistantRemote(
     private fun onHealth(event: VideoHealth.Event) {
         val sharpest = HomeAssistantAuth.isSharpestStream(context, cameraEntityId, streamCameraId)
         when (event) {
-            VideoHealth.Event.BITRATE -> {
+            VideoHealth.Event.BITRATE ->
                 Log.i("DoorbellCompanion", "HA video bitrate ${health.kbps} kbps on $streamCameraId")
-                StreamSpeed.recordBitrate(context, streamCameraId, health.kbps)
-            }
-            VideoHealth.Event.SMOOTH -> if (sharpest) StreamSpeed.recordSmooth(context)
             VideoHealth.Event.STALL -> {
                 Log.w("DoorbellCompanion", "HA video stalled on $streamCameraId")
                 if (sharpest) StreamSpeed.recordStall(context)
@@ -460,7 +471,7 @@ class HomeAssistantRemote(
         }
     }
 
-    private fun needsSnapshot() = !firstFrameDecoded || ringSnapshotListener != null
+    private fun needsSnapshot() = loadsSnapshot && (!firstFrameDecoded || ringSnapshotListener != null)
 
     private fun fetchSnapshotAsync(endpoints: List<Pair<String, String>>, token: String) {
         if (closed || !needsSnapshot() || !snapshotStarted.compareAndSet(false, true)) return
@@ -481,15 +492,11 @@ class HomeAssistantRemote(
                     snapshotCalls.remove(call)
                     response.use { resp ->
                         if (!resp.isSuccessful || closed || !needsSnapshot() || snapshotDelivered.get()) return
-                        val started = SystemClock.elapsedRealtime()
                         val bytes = try { resp.body?.bytes() } catch (_: Exception) { null } ?: return
-                        val readMs = SystemClock.elapsedRealtime() - started
                         if (bytes.isEmpty() || closed || !needsSnapshot()) return
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
                         if (!closed && needsSnapshot() && snapshotDelivered.compareAndSet(false, true)) {
                             timing?.mark("snapshot_loaded", "endpoint=$label bytes=${bytes.size} size=${bmp.width}x${bmp.height}")
-                            // The download crossed the same path the video will, so it measures this network.
-                            StreamSpeed.probeKbps(bytes.size, readMs)?.let { StreamSpeed.recordProbe(context, it) }
                             cancelSnapshotCalls()
                             if (!firstFrameDecoded) {
                                 latestSnapshot = bmp

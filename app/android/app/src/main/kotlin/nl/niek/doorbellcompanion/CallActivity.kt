@@ -25,7 +25,9 @@ import android.os.Process
 import android.os.SystemClock
 import android.text.TextUtils
 import android.util.Log
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -42,6 +44,10 @@ import org.webrtc.VideoTrack
 
 class CallActivity : Activity() {
     companion object {
+        /** How long Follow motion waits after a drag before it follows again. */
+        private const val FOLLOW_RESUME_MS = 4_000L
+        /** How long a sharper stream may take to play before the light one stays. */
+        private const val UPGRADE_TIMEOUT_MS = 20_000L
         /** Shared by every instance, so a recreated call screen still knows what is in flight. */
         private val pendingActions = PendingActions()
         internal val deepLinkGuard = DeepLinkLaunchGuard()
@@ -112,6 +118,13 @@ class CallActivity : Activity() {
 
     private var haRemote: HomeAssistantRemote? = null
     private var remoteTrack: VideoTrack? = null
+    // Size of the frames on screen, to tell whether the sharper stream really is sharper.
+    private var shownWatch: FrameWatch? = null
+    // A sharper stream opened alongside; it carries no audio until it takes over the screen.
+    private var upgrade: HomeAssistantRemote? = null
+    private var upgradeTrack: VideoTrack? = null
+    private var upgradeWatch: FrameWatch? = null
+    private val upgradeTimeout = Runnable { dropUpgrade("no stable video") }
     private var motion: MotionSink? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private val focus = CallAudioFocus(::requestAudio, { releaseAudio() }, ::routeAudio)
@@ -231,6 +244,8 @@ class CallActivity : Activity() {
         snapshotView.scaleType = if (fillScreen) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         // The view zooms between fit and fill instead of resizing, so the switch never flashes black.
         remoteVideo.setFill(fillScreen, animate = firstFrameRendered)
+        // A hand-panned crop starts centered again after fitting the whole picture.
+        if (!fillScreen) remoteVideo.setPan(0f, 0f)
         updateMotion()
     }
 
@@ -559,6 +574,20 @@ class CallActivity : Activity() {
             fillScreen = !fillScreen
             applyScalingMode()
         }
+        // Drag to look around a cropped picture. Follow motion pauses and picks up again after a while.
+        val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+
+            override fun onSingleTapUp(e: MotionEvent) = root.performClick()
+
+            override fun onScroll(first: MotionEvent?, e: MotionEvent, dx: Float, dy: Float): Boolean {
+                if (!fillScreen || !firstFrameRendered) return false
+                motion?.hold(FOLLOW_RESUME_MS)
+                remoteVideo.panBy(-dx, -dy)
+                return true
+            }
+        })
+        root.setOnTouchListener { _, event -> gestures.onTouchEvent(event) }
 
         title = TextView(this).apply {
             text = doorbellName
@@ -800,6 +829,9 @@ class CallActivity : Activity() {
     }
 
     private fun closeCameraConnection() {
+        dropUpgrade("closed")
+        shownWatch?.let { remoteTrack?.removeSink(it) }
+        shownWatch = null
         snapshotView.animate().cancel()
         snapshotView.alpha = 1f
         firstFrameRendered = false
@@ -864,19 +896,16 @@ class CallActivity : Activity() {
 
         WebRtcEngine.ensureReady(applicationContext)
         val prewarmed = if (usePrewarm) HomeAssistantPrewarm.take(entityId) else null
-        val connection = prewarmed ?: HomeAssistantRemote(applicationContext, entityId)
+        // The light stream shows first; a sharper one opens alongside and takes over once it plays.
+        val plan = if (prewarmed == null) HomeAssistantAuth.streamPlan(this, entityId) else null
+        val connection = prewarmed?.first ?: HomeAssistantRemote(applicationContext, entityId, stream = plan?.first)
+        val sharper = if (prewarmed != null) {
+            prewarmed.second
+        } else {
+            plan?.upgrade?.let { HomeAssistantRemote(applicationContext, entityId, stream = it, loadsSnapshot = false) }
+        }
         haRemote = connection
         fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
-        connection.onVideoStall = {
-            // Reopen frozen video while nobody is talking: Live View, or a ring not answered yet.
-            // The stall is remembered, so a sharp stream that froze reopens as the light one.
-            if (isCurrent() && !stallRestartUsed && (!answered || ringId == 0L)) {
-                stallRestartUsed = true
-                timing?.mark("video_stall_restart")
-                closeCameraConnection()
-                reconnectCamera()
-            }
-        }
 
         remoteVideo.init(WebRtcEngine.egl.eglBaseContext)
         // EglRenderer can report a first frame before queuing the draw.
@@ -902,6 +931,45 @@ class CallActivity : Activity() {
         rendererInitialized = true
         applyScalingMode()
 
+        attachCallListeners(connection)
+
+        if (!isCurrent()) return
+        if (!liveTalkbackChecked && ringId == 0L && !intent.hasExtra(RingNotification.EXTRA_JOIN_RING)) {
+            connection.refreshTalkback { supported ->
+                runOnUiThread {
+                    if (!isCurrent() || ringId != 0L) return@runOnUiThread
+                    liveTalkbackChecked = true
+                    HomeAssistantAuth.saveTwoWayAudio(this, connection.streamCameraId, supported)
+                    if (supported == connection.talkback) return@runOnUiThread
+                    // Audio direction is fixed in the offer. Rebuild once without answering again.
+                    closeCameraConnection()
+                    reconnectCamera()
+                }
+            }
+        }
+        updateListening()
+        if (answered) answerCamera()
+        if (prewarmed == null) {
+            connection.connect()
+        } else {
+            timing?.mark("ha_used_prewarmed_session")
+        }
+        sharper?.let { startUpgrade(it, connect = prewarmed == null) }
+    }
+
+    /** Routes [connection]'s video, audio and status to this screen while it is [haRemote]. */
+    private fun attachCallListeners(connection: HomeAssistantRemote) {
+        fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
+        connection.onVideoStall = {
+            // Reopen frozen video while nobody is talking: Live View, or a ring not answered yet.
+            // The stall is remembered, so a sharp stream that froze reopens as the light one.
+            if (isCurrent() && !stallRestartUsed && (!answered || ringId == 0L)) {
+                stallRestartUsed = true
+                timing?.mark("video_stall_restart")
+                closeCameraConnection()
+                reconnectCamera()
+            }
+        }
         val currentRingId = ringId
         connection.attachListeners(
             audioListener = {
@@ -911,8 +979,10 @@ class CallActivity : Activity() {
                 runOnUiThread {
                     if (isCurrent() && rendererInitialized) {
                         remoteTrack?.removeSink(remoteVideo)
+                        shownWatch?.let { remoteTrack?.removeSink(it) }
                         remoteTrack = track
                         track.addSink(remoteVideo)
+                        shownWatch = FrameWatch().also(track::addSink)
                         updateMotion()
                         if (!firstFrameRendered && snapshotView.visibility != View.VISIBLE) {
                             setStatus(getString(R.string.androidStartingVideo))
@@ -962,28 +1032,74 @@ class CallActivity : Activity() {
                 null
             },
         )
+    }
 
-        if (!isCurrent()) return
-        if (!liveTalkbackChecked && ringId == 0L && !intent.hasExtra(RingNotification.EXTRA_JOIN_RING)) {
-            connection.refreshTalkback { supported ->
+    /**
+     * Plays [sharper] off screen, with no audio either way, and switches to it once its frames keep
+     * coming. Only one connection ever carries the microphone: two would mix at the doorbell.
+     */
+    private fun startUpgrade(sharper: HomeAssistantRemote, connect: Boolean) {
+        upgrade = sharper
+        sharper.onVideoStall = { if (upgrade === sharper) dropUpgrade("stalled") }
+        sharper.attachListeners(
+            videoListener = { track ->
                 runOnUiThread {
-                    if (!isCurrent() || ringId != 0L) return@runOnUiThread
-                    liveTalkbackChecked = true
-                    HomeAssistantAuth.saveTwoWayAudio(this, connection.streamCameraId, supported)
-                    if (supported == connection.talkback) return@runOnUiThread
-                    // Audio direction is fixed in the offer. Rebuild once without answering again.
-                    closeCameraConnection()
-                    reconnectCamera()
+                    if (upgrade !== sharper || upgradeTrack === track) return@runOnUiThread
+                    upgradeWatch?.let { upgradeTrack?.removeSink(it) }
+                    upgradeTrack = track
+                    upgradeWatch = FrameWatch { width, height ->
+                        runOnUiThread { promoteUpgrade(sharper, width * height) }
+                    }.also(track::addSink)
                 }
-            }
+            },
+            audioListener = {},
+            statusListener = {},
+            failureListener = { runOnUiThread { if (upgrade === sharper) dropUpgrade("failed") } },
+        )
+        main.removeCallbacks(upgradeTimeout)
+        main.postDelayed(upgradeTimeout, UPGRADE_TIMEOUT_MS)
+        if (connect) sharper.connect()
+    }
+
+    private fun promoteUpgrade(sharper: HomeAssistantRemote, pixels: Int) {
+        if (upgrade !== sharper || isDestroyed || isFinishing || !rendererInitialized) return
+        // A sharp camera that fell back to its light picture gains nothing.
+        if (pixels <= (shownWatch?.pixels ?: 0)) {
+            dropUpgrade("not sharper")
+            return
         }
+        main.removeCallbacks(upgradeTimeout)
+        upgradeWatch?.let { upgradeTrack?.removeSink(it) }
+        upgrade = null
+        upgradeTrack = null
+        upgradeWatch = null
+        timing?.mark("upgrade_shown", "entity=${sharper.streamCameraId}")
+        Log.i("DoorbellCompanion", "Switched to ${sharper.streamCameraId} after ${SystemClock.elapsedRealtime() - callStart} ms")
+        // Close the light stream first so its microphone is gone before the sharp one gets it.
+        val previous = haRemote
+        // Detach from the light track while it is still alive; the last frame stays on screen.
+        shownWatch?.let { remoteTrack?.removeSink(it) }
+        shownWatch = null
+        remoteTrack?.removeSink(remoteVideo)
+        remoteTrack = null
+        haRemote = sharper
+        updateMotion()
+        previous?.close()
+        // Replays the sharp stream's track, status and microphone state onto this screen.
+        attachCallListeners(sharper)
         updateListening()
         if (answered) answerCamera()
-        if (prewarmed == null) {
-            connection.connect()
-        } else {
-            timing?.mark("ha_used_prewarmed_session")
-        }
+    }
+
+    private fun dropUpgrade(reason: String) {
+        main.removeCallbacks(upgradeTimeout)
+        val sharper = upgrade ?: return
+        Log.i("DoorbellCompanion", "Staying on ${haRemote?.streamCameraId}: ${sharper.streamCameraId} $reason")
+        upgradeWatch?.let { upgradeTrack?.removeSink(it) }
+        upgrade = null
+        upgradeTrack = null
+        upgradeWatch = null
+        sharper.close()
     }
 
     private fun toggleMute() {

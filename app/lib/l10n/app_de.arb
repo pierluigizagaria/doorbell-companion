@@ -93,7 +93,7 @@
   "followMotionExplanation": "Bewegungen in der Nähe im Blick behalten, wenn das Video den Bildschirm ausfüllt.",
   "videoQuality": "Videoqualität",
   "videoQualityAuto": "Automatisch",
-  "videoQualityAutoExplanation": "Der schärfste Stream im WLAN, der leichteste mit mobilen Daten. Ein Stream mit Gegensprechen hat Vorrang.",
+  "videoQualityAutoExplanation": "Startet mit dem leichtesten Stream und wechselt zum schärfsten, sobald er flüssig läuft. In einem Netz, in dem er hängen blieb, bleibt 30 Minuten der leichte.",
   "videoQualityHigh": "Immer der schärfste",
   "videoQualityLight": "Immer der leichteste",
   "ringing": "Klingeln",

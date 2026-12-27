@@ -93,7 +93,7 @@
   "followMotionExplanation": "Mantieni in vista il movimento nelle vicinanze quando il video riempie lo schermo.",
   "videoQuality": "Qualità video",
   "videoQualityAuto": "Automatica",
-  "videoQualityAutoExplanation": "Lo stream più nitido in Wi-Fi, il più leggero con i dati mobili. Prima quello con l'audio bidirezionale.",
+  "videoQualityAutoExplanation": "Parte con lo stream più leggero e passa al più nitido appena va fluido. Su una rete dove si è bloccato, resta il leggero per 30 minuti.",
   "videoQualityHigh": "Sempre la più nitida",
   "videoQualityLight": "Sempre la più leggera",
   "ringing": "Suoni",

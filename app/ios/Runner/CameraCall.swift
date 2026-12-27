@@ -31,6 +31,17 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   private var snapshotTask: Task<Void, Never>?
   private var attempt = 0
   private var automaticRetryUsed = false
+  /// True for a sharper stream playing off screen, with no audio, until the call switches to it.
+  private let isCompanion: Bool
+  /// The sharper stream opened alongside this one, before it takes over.
+  private var companion: CameraCall?
+  /// The sharper stream this call switched to. This call then mirrors its state and forwards to it.
+  private var takenOver: CameraCall?
+  private var companionTimeout: Task<Void, Never>?
+  private var shownFrames: FrameCounter?
+  private var companionFrames: FrameCounter?
+  /// Called on a companion when its video stalls.
+  var onStall: (() -> Void)?
   private var healthTask: Task<Void, Never>?
   private var health = VideoHealth()
   // One automatic restart when video stalls, so a broken stream can't loop.
@@ -43,6 +54,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   private var audioSender: RTCRtpSender?
   private var dataChannel: RTCDataChannel?
   private var microphone: RTCAudioTrack?
+  private var remoteAudio: RTCAudioTrack?
   private var acceptsAudio = false
   private var answered = false
   private(set) var muted = false
@@ -68,12 +80,15 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     home: HomeAssistant,
     refreshTalkback: Bool = false,
     workerTimeMs: Int64? = nil,
-    eventTimeMs: Int64? = nil
+    eventTimeMs: Int64? = nil,
+    stream forced: StreamCamera? = nil,
+    companion: Bool = false
   ) {
     self.bell = bell
     self.home = home
     self.refreshTalkback = refreshTalkback
-    let chosen = home.stream(for: bell)
+    isCompanion = companion
+    let chosen = forced ?? home.streamPlan(for: bell).first
     stream = chosen.camera
     streamDataChannel = chosen.dataChannel
     self.bell.talkback = chosen.talkback
@@ -84,7 +99,9 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   }
 
   func start() {
+    if let takenOver { return takenOver.start() }
     guard connectionTask == nil else { return }
+    startCompanionIfNeeded()
     let current = attempt
     connectionTask = Task { [weak self] in
       guard let self else { return }
@@ -145,6 +162,108 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     didChange?()
   }
 
+  /// Opens the doorbell's sharper stream alongside this light one. It plays off screen with no audio
+  /// either way, and the call switches to it once its frames keep coming. Only one connection ever
+  /// carries the microphone: two would mix at the doorbell.
+  private func startCompanionIfNeeded() {
+    guard !isCompanion, companion == nil, takenOver == nil,
+          let sharper = home.streamPlan(for: bell).upgrade, sharper.camera != stream else { return }
+    let child = CameraCall(bell: bell, home: home, stream: sharper, companion: true)
+    companion = child
+    child.onStall = { [weak self, weak child] in
+      guard let self, let child, self.companion === child else { return }
+      self.dropCompanion("stalled")
+    }
+    child.didChange = { [weak self, weak child] in
+      guard let self, let child, self.companion === child else { return }
+      self.watchCompanion(child)
+    }
+    companionTimeout = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 20_000_000_000)
+      guard !Task.isCancelled else { return }
+      self?.dropCompanion("no stable video")
+    }
+    child.start()
+  }
+
+  private func watchCompanion(_ child: CameraCall) {
+    if child.canRetry {
+      dropCompanion("failed")
+      return
+    }
+    guard let track = child.video, companionFrames?.track !== track else { return }
+    if let old = companionFrames { old.track?.remove(old) }
+    let counter = FrameCounter(track: track) { [weak self, weak child] pixels in
+      guard let self, let child else { return }
+      self.promote(child, pixels: pixels)
+    }
+    companionFrames = counter
+    track.add(counter)
+  }
+
+  private func promote(_ child: CameraCall, pixels: Int) {
+    guard companion === child, takenOver == nil else { return }
+    // A sharp camera that fell back to its light picture gains nothing.
+    guard pixels > shownFrames?.pixels ?? 0 else {
+      dropCompanion("not sharper")
+      return
+    }
+    companionTimeout?.cancel()
+    companionTimeout = nil
+    if let counter = companionFrames { counter.track?.remove(counter) }
+    companionFrames = nil
+    if let counter = shownFrames { counter.track?.remove(counter) }
+    shownFrames = nil
+    companion = nil
+    NSLog("Doorbell Companion: switched to %@", child.stream)
+    mark("upgrade_shown")
+    // Close the light stream first so its microphone is gone before the sharp one gets it.
+    let keep = video
+    resetConnection()
+    video = keep
+    takenOver = child
+    stream = child.stream
+    child.onStall = nil
+    child.adopt(answered: answered, audioActive: audioActive, muted: muted)
+    child.didChange = { [weak self] in self?.mirror() }
+    mirror()
+  }
+
+  /// Gives this companion the screen: audio and microphone follow the call's state from now on.
+  private func adopt(answered: Bool, audioActive: Bool, muted: Bool) {
+    self.answered = answered
+    self.audioActive = audioActive
+    self.muted = muted
+    remoteAudio?.isEnabled = true
+    // From now on stalls reopen this connection like any shown stream.
+    onStall = nil
+    updateAudioSession()
+  }
+
+  private func mirror() {
+    guard let takenOver else { return }
+    video = takenOver.video
+    status = takenOver.status
+    canMute = takenOver.canMute
+    canRetry = takenOver.canRetry
+    muted = takenOver.muted
+    iceConnected = takenOver.iceConnected
+    didChange?()
+  }
+
+  private func dropCompanion(_ reason: String) {
+    companionTimeout?.cancel()
+    companionTimeout = nil
+    guard let child = companion else { return }
+    NSLog("Doorbell Companion: staying on %@, %@ %@", stream, child.stream, reason)
+    if let counter = companionFrames { counter.track?.remove(counter) }
+    companionFrames = nil
+    companion = nil
+    child.didChange = nil
+    child.onStall = nil
+    child.close()
+  }
+
   /// Samples receiver stats every two seconds while `peer` is the connection.
   private func watchVideoHealth(_ peer: RTCPeerConnection) {
     healthTask?.cancel()
@@ -182,19 +301,20 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     switch event {
     case .bitrate:
       NSLog("Doorbell Companion: video bitrate %ld kbps on %@", health.kbps, stream)
-      StreamSpeed.recordBitrate(stream, kbps: health.kbps)
-    case .smooth:
-      if sharpest { StreamSpeed.recordSmooth() }
     case .stall:
       NSLog("Doorbell Companion: video stalled on %@", stream)
       if sharpest { StreamSpeed.recordStall() }
+      if let onStall {
+        onStall()
+        return
+      }
       // Reopen frozen video while nobody is talking: Live View, or a ring not answered yet. The stall
       // is remembered, so a sharp stream that froze reopens as the light one.
       guard !answered, !stallRestartUsed else { return }
       stallRestartUsed = true
       mark("video_stall_restart")
       resetConnection()
-      let chosen = home.stream(for: bell)
+      let chosen = home.streamPlan(for: bell).first
       stream = chosen.camera
       streamDataChannel = chosen.dataChannel
       bell.talkback = chosen.talkback
@@ -203,6 +323,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   }
 
   func retry() {
+    if let takenOver { return takenOver.retry() }
     guard canRetry else { return }
     automaticRetryUsed = false
     reconnect()
@@ -452,6 +573,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   }
 
   func requestMicrophoneIfNeeded() {
+    if let takenOver { return takenOver.requestMicrophoneIfNeeded() }
     guard bell.talkback, AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined else { return }
     AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
       Task { @MainActor in self?.updateMicrophone() }
@@ -496,15 +618,19 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   func answer() {
     answered = true
     mark("answered")
+    if let takenOver { return takenOver.answer() }
     updateAudioSession()
   }
 
   func setAudioActive(_ active: Bool) {
     audioActive = active
+    if let takenOver { return takenOver.setAudioActive(active) }
     updateAudioSession()
   }
 
   private func updateAudioSession() {
+    // A companion off screen leaves the shared audio session to the stream on screen.
+    guard !isCompanion || onStall == nil else { return }
     // The iOS audio unit handles both input and output. CallKit activation
     // alone must never start it for a still-ringing call.
     RTCAudioSession.sharedInstance().isAudioEnabled = answered && audioActive
@@ -559,12 +685,19 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   }
 
   func setMuted(_ next: Bool) {
+    if let takenOver {
+      takenOver.setMuted(next)
+      return mirror()
+    }
     guard muted != next else { return }
     muted = next
     updateMicrophone()
   }
 
   func close() {
+    dropCompanion("closed")
+    takenOver?.close()
+    takenOver = nil
     mark("camera_closed")
     retryTask?.cancel()
     retryTask = nil
@@ -605,6 +738,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     audioSender = nil
     dataChannel = nil
     microphone = nil
+    remoteAudio = nil
     acceptsAudio = false
     canMute = false
     video = nil
@@ -626,10 +760,25 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
 
   nonisolated func peerConnection(_ peerConnection: RTCPeerConnection,
                                   didStartReceivingOn transceiver: RTCRtpTransceiver) {
+    if let audio = transceiver.receiver.track as? RTCAudioTrack {
+      Task { @MainActor [weak self] in
+        guard let self, self.connection === peerConnection else { return }
+        self.remoteAudio = audio
+        // A companion off screen must not play the doorbell's sound a second time.
+        if self.isCompanion, self.onStall != nil { audio.isEnabled = false }
+      }
+      return
+    }
     guard let track = transceiver.receiver.track as? RTCVideoTrack else { return }
     Task { @MainActor [weak self] in
       guard let self, self.connection === peerConnection else { return }
       self.video = track
+      if !self.isCompanion, self.takenOver == nil {
+        if let old = self.shownFrames { old.track?.remove(old) }
+        let counter = FrameCounter(track: track)
+        self.shownFrames = counter
+        track.add(counter)
+      }
       self.didChange?()
     }
   }
@@ -759,6 +908,9 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   private var panViewport = CGSize.zero
   private var displayLink: CADisplayLink?
   private var lastFrame: CFTimeInterval = 0
+  // Follow motion waits while the user drags the picture, then picks up again.
+  private var heldUntil: CFTimeInterval = 0
+  private var resumeTask: Task<Void, Never>?
   private var fillsScreen = true
   private let cropMap = CropMapView()
 
@@ -785,6 +937,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     }
     pin(snapshot, to: view)
     view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleContentMode)))
+    view.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragVideo(_:))))
 
     let title = UILabel()
     title.text = call.bell.name
@@ -1021,8 +1174,43 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     ])
   }
 
+  private func startPanLink() {
+    guard displayLink == nil, CACurrentMediaTime() >= heldUntil else { return }
+    let link = CADisplayLink(target: self, selector: #selector(advancePan(_:)))
+    displayLink = link
+    lastFrame = CACurrentMediaTime()
+    link.add(to: .main, forMode: .common)
+  }
+
+  /// Drags a cropped picture. Follow motion pauses and glides back to the subject a while later.
+  @objc private func dragVideo(_ gesture: UIPanGestureRecognizer) {
+    guard fillsScreen, let video, let size = fillSize() else { return }
+    let moved = gesture.translation(in: view)
+    gesture.setTranslation(.zero, in: view)
+    let limitX = max(0, (size.width - view.bounds.width) / (2 * size.width))
+    let limitY = max(0, (size.height - view.bounds.height) / (2 * size.height))
+    pan.x = Float(max(-limitX, min(limitX, CGFloat(pan.x) + moved.x / size.width)))
+    pan.y = Float(max(-limitY, min(limitY, CGFloat(pan.y) + moved.y / size.height)))
+    pan.vx = 0
+    pan.vy = 0
+    video.transform = videoTransform(size)
+    updateCropMap()
+    guard motion != nil else { return }
+    displayLink?.invalidate()
+    displayLink = nil
+    heldUntil = CACurrentMediaTime() + 4
+    resumeTask?.cancel()
+    resumeTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 4_000_000_000)
+      guard !Task.isCancelled, let self, self.motion != nil else { return }
+      self.startPanLink()
+    }
+  }
+
   @objc private func toggleContentMode() {
     fillsScreen.toggle()
+    // A hand-panned crop starts centered again after fitting the whole picture.
+    if !fillsScreen { pan = MotionPan() }
     updateMotion()
     // Only the transform changes, so Core Animation zooms smoothly between fit and fill.
     UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
@@ -1031,6 +1219,9 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   }
 
   private func stopMotion() {
+    resumeTask?.cancel()
+    resumeTask = nil
+    heldUntil = 0
     displayLink?.invalidate()
     displayLink = nil
     pan = MotionPan()
@@ -1052,12 +1243,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     sink.onFocus = { [weak self] source, point in
       guard let self, self.motion === source, point != self.focus else { return }
       self.focus = point
-      if self.displayLink == nil {
-        let link = CADisplayLink(target: self, selector: #selector(self.advancePan(_:)))
-        self.displayLink = link
-        self.lastFrame = CACurrentMediaTime()
-        link.add(to: .main, forMode: .common)
-      }
+      self.startPanLink()
     }
     motion = sink
     track.add(sink)
@@ -1162,7 +1348,14 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     muteButton.isHidden = !call.canMute
     muteButton.update(symbol: call.muted ? "mic.slash.fill" : "mic.fill",
                       title: call.muted ? localized("nativeUnmute") : localized("nativeMute"))
-    if track !== call.video {
+    if track !== call.video, let video, let old = track, let next = call.video, videoSize != .zero {
+      // A sharper stream of the same doorbell took over: keep the view and its last frame on screen.
+      stopMotion()
+      old.remove(video)
+      track = next
+      next.add(video)
+      updateMotion()
+    } else if track !== call.video {
       detach()
       snapshot.isHidden = false
       if let track = call.video {
@@ -1234,7 +1427,8 @@ private final class ActionShortcut: UIButton {
   required init?(coder: NSCoder) { nil }
 
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    !(gestureRecognizer is UITapGestureRecognizer && gestureRecognizer.view !== self)
+    !((gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UIPanGestureRecognizer) &&
+      gestureRecognizer.view !== self)
   }
 }
 
@@ -1292,7 +1486,8 @@ private final class CallControl: UIControl {
 
   // Keep the parent's tap-to-toggle-fill gesture from swallowing button taps.
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    !(gestureRecognizer is UITapGestureRecognizer && gestureRecognizer.view !== self)
+    !((gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UIPanGestureRecognizer) &&
+      gestureRecognizer.view !== self)
   }
 }
 
@@ -1387,5 +1582,45 @@ private final class CropMapView: UIView {
     super.layoutSubviews()
     area.frame = CGRect(x: crop.minX * bounds.width, y: crop.minY * bounds.height,
                         width: crop.width * bounds.width, height: crop.height * bounds.height)
+  }
+}
+
+/// Watches a video track without drawing it: its frame size, and once frames have kept arriving for
+/// 0.6 seconds (8 or more), calls `onStable` once on the main actor with the frame's pixel count.
+final class FrameCounter: NSObject, RTCVideoRenderer, @unchecked Sendable {
+  weak var track: RTCVideoTrack?
+  private let onStable: (@MainActor (Int) -> Void)?
+  private let lock = NSLock()
+  private var latestPixels = 0
+  private var frames = 0
+  private var firstAt: TimeInterval = 0
+  private var reported = false
+
+  init(track: RTCVideoTrack, onStable: (@MainActor (Int) -> Void)? = nil) {
+    self.track = track
+    self.onStable = onStable
+  }
+
+  var pixels: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return latestPixels
+  }
+
+  func setSize(_ size: CGSize) {}
+
+  func renderFrame(_ frame: RTCVideoFrame?) {
+    guard let frame else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    latestPixels = Int(frame.width) * Int(frame.height)
+    frames += 1
+    if frames == 1 { firstAt = now }
+    let stable = !reported && frames >= 8 && now - firstAt >= 0.6
+    if stable { reported = true }
+    let pixels = latestPixels
+    lock.unlock()
+    guard stable, let onStable else { return }
+    Task { @MainActor in onStable(pixels) }
   }
 }

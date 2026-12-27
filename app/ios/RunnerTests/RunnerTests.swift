@@ -1296,3 +1296,32 @@ private final class LoopbackMDNSResponder: @unchecked Sendable {
     }
   }
 }
+
+final class CameraCropTests: XCTestCase {
+  private func assertCrop(_ actual: CGRect, _ expected: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertEqual(actual.minX, expected.minX, accuracy: 0.001, file: file, line: line)
+    XCTAssertEqual(actual.minY, expected.minY, accuracy: 0.001, file: file, line: line)
+    XCTAssertEqual(actual.width, expected.width, accuracy: 0.001, file: file, line: line)
+    XCTAssertEqual(actual.height, expected.height, accuracy: 0.001, file: file, line: line)
+  }
+
+  func testLandscapeVideoFillingAPortraitPhoneShowsTheCenter() {
+    let crop = CameraCrop.filled(aspect: 16.0 / 9.0, viewport: CGSize(width: 390, height: 844))
+    assertCrop(crop, CGRect(x: 0.3700, y: 0, width: 0.2599, height: 1))
+    XCTAssertTrue(CameraCrop.isCropped(crop))
+  }
+
+  func testPanningMovesTheVisiblePartAndStaysInsideTheFrame() {
+    let scaled = CGSize(width: 1500.44, height: 844)
+    let viewport = CGSize(width: 390, height: 844)
+    assertCrop(CameraCrop.of(scaled: scaled, viewport: viewport, offset: CGPoint(x: 300, y: 0)),
+               CGRect(x: 0.1701, y: 0, width: 0.2599, height: 1))
+    assertCrop(CameraCrop.of(scaled: scaled, viewport: viewport, offset: CGPoint(x: 2000, y: 0)),
+               CGRect(x: 0, y: 0, width: 0.2599, height: 1))
+  }
+
+  func testAFittedFrameIsNotCropped() {
+    XCTAssertFalse(CameraCrop.isCropped(CameraCrop.filled(aspect: 0, viewport: CGSize(width: 390, height: 844))))
+    XCTAssertFalse(CameraCrop.isCropped(CameraCrop.filled(aspect: 16.0 / 9.0, viewport: CGSize(width: 1920, height: 1080))))
+  }
+}

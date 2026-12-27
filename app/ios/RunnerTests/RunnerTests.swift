@@ -61,37 +61,14 @@ final class StreamChoiceTests: XCTestCase {
 final class StreamSpeedTests: XCTestCase {
   private let now: Double = 1_000_000
 
-  func testNothingLearntKeepsTheDefaultRule() {
-    XCTAssertNil(StreamSpeed.wantsSharp(nil, sharpKbps: nil, now: now))
-    XCTAssertNil(StreamSpeed.wantsSharp(NetworkHistory(), sharpKbps: 2_000, now: now))
+  func testAStallKeepsTheNetworkOnTheLightStreamForAWhile() {
+    XCTAssertFalse(StreamSpeed.recentlyStalled(nil, now: now))
+    XCTAssertFalse(StreamSpeed.recentlyStalled(0, now: now))
+    XCTAssertTrue(StreamSpeed.recentlyStalled(now - 60, now: now))
+    XCTAssertFalse(StreamSpeed.recentlyStalled(now - StreamSpeed.stallMemory, now: now))
   }
 
-  func testAFastDownloadProvesTheSharpStreamFits() {
-    let fast = NetworkHistory(probeKbps: 6_000, probeAt: now - 60)
-    XCTAssertEqual(StreamSpeed.wantsSharp(fast, sharpKbps: 2_000, now: now), true)
-    var slower = fast
-    slower.probeKbps = 5_000
-    XCTAssertNil(StreamSpeed.wantsSharp(slower, sharpKbps: nil, now: now))
-  }
-
-  func testASlowOrOldDownloadProvesNothing() {
-    XCTAssertNil(StreamSpeed.wantsSharp(NetworkHistory(probeKbps: 500, probeAt: now - 60), sharpKbps: 2_000, now: now))
-    let old = NetworkHistory(probeKbps: 50_000, probeAt: now - StreamSpeed.probeMemory - 1)
-    XCTAssertNil(StreamSpeed.wantsSharp(old, sharpKbps: 2_000, now: now))
-  }
-
-  func testSmoothPlaybackAndStalls() {
-    XCTAssertEqual(StreamSpeed.wantsSharp(NetworkHistory(smoothAt: now - 3_600), sharpKbps: 2_000, now: now), true)
-    let stalled = NetworkHistory(probeKbps: 50_000, probeAt: now - 1, stalledAt: now - 60)
-    XCTAssertEqual(StreamSpeed.wantsSharp(stalled, sharpKbps: 2_000, now: now), false)
-  }
-
-  func testProbeNeedsEnoughBytes() {
-    XCTAssertNil(StreamSpeed.probeKbps(bytes: 4_000, millis: 10))
-    XCTAssertEqual(StreamSpeed.probeKbps(bytes: 100_000, millis: 100), 8_000)
-  }
-
-  func testVideoHealthReportsBitrateSmoothAndStall() {
+  func testVideoHealthReportsBitrateAndStall() {
     var health = VideoHealth()
     var t: Double = 0
     var bytes: Int64 = 0
@@ -103,9 +80,8 @@ final class StreamSpeedTests: XCTestCase {
       frames += 26
       events += health.sample(bytes: bytes, frames: frames, now: t)
     }
-    XCTAssertEqual(events.first, .bitrate)
+    XCTAssertEqual(events, [.bitrate])
     XCTAssertEqual(health.kbps, 2_000)
-    XCTAssertTrue(events.contains(.smooth))
     events = []
     for _ in 0..<3 {
       t += 2

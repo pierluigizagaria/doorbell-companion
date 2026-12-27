@@ -93,7 +93,7 @@
   "followMotionExplanation": "Mantener el movimiento cercano a la vista cuando el vídeo ocupa toda la pantalla.",
   "videoQuality": "Calidad de vídeo",
   "videoQualityAuto": "Automática",
-  "videoQualityAutoExplanation": "La transmisión más nítida con Wi-Fi y la más ligera con datos móviles. Primero la que permite hablar.",
+  "videoQualityAutoExplanation": "Empieza con la transmisión más ligera y cambia a la más nítida en cuanto va fluida. En una red donde se congeló, se queda la ligera 30 minutos.",
   "videoQualityHigh": "Siempre la más nítida",
   "videoQualityLight": "Siempre la más ligera",
   "ringing": "Sonido",

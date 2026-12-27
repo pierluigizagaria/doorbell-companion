@@ -93,7 +93,7 @@
   "followMotionExplanation": "Houd beweging in beeld als de video het hele scherm vult.",
   "videoQuality": "Videokwaliteit",
   "videoQualityAuto": "Automatisch",
-  "videoQualityAutoExplanation": "De scherpste stream via wifi, de lichtste via mobiele data. Een stream waarmee je kunt terugpraten gaat voor.",
+  "videoQualityAutoExplanation": "Begint met de lichtste stream en schakelt over naar de scherpste zodra die vloeiend speelt. Op een netwerk waar hij vastliep, blijft de lichte 30 minuten.",
   "videoQualityHigh": "Altijd de scherpste",
   "videoQualityLight": "Altijd de lichtste",
   "ringing": "Belgeluid",

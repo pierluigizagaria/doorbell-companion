@@ -1,6 +1,9 @@
 package nl.niek.doorbellcompanion
 
 /** One of a doorbell's camera entities that plays live video, with a rough quality rank. */
+/** The stream shown first and, when there is a sharper one, the stream that takes over once it plays. */
+data class StreamPlan(val first: String, val upgrade: String?)
+
 data class StreamCamera(val entityId: String, val rank: Int)
 
 /** Which stream the user wants: chosen by network, or always the best or lightest one. */

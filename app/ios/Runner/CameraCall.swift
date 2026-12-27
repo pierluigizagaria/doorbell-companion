@@ -1027,9 +1027,10 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     }
     let guide = view.safeAreaLayoutGuide
     NSLayoutConstraint.activate([
-      cropMap.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
+      // The badge and the crop map sit on the doorbell name's line.
+      cropMap.centerYAnchor.constraint(equalTo: title.centerYAnchor),
       cropMap.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-      resolutionBadge.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
+      resolutionBadge.centerYAnchor.constraint(equalTo: title.centerYAnchor),
       resolutionBadge.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
       header.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
       header.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 20),

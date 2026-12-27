@@ -750,7 +750,6 @@ class CallActivity : Activity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.START,
             ).apply {
-                topMargin = 48.dp()
                 marginStart = 16.dp()
             },
         )
@@ -762,10 +761,18 @@ class CallActivity : Activity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END,
             ).apply {
-                topMargin = 48.dp()
                 marginEnd = 16.dp()
             },
         )
+        // The badge and the crop map sit on the doorbell name's line, whatever the insets and the
+        // map's size.
+        val alignTopRow = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val line = topOverlay.top + title.top + title.height / 2f
+            for (side in listOf(resolutionBadge, cropIndicator)) {
+                side.translationY = line - side.top - side.height / 2f
+            }
+        }
+        for (view in listOf(title, resolutionBadge, cropIndicator)) view.addOnLayoutChangeListener(alignTopRow)
 
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { _, insets ->
@@ -773,6 +780,13 @@ class CallActivity : Activity() {
                 topOverlay.setPadding(20.dp(), bars.top + 16.dp(), 20.dp(), 28.dp())
                 bottomOverlay.setPadding(20.dp(), 32.dp(), 20.dp(), bars.bottom + 24.dp())
                 val endInset = if (root.layoutDirection == View.LAYOUT_DIRECTION_RTL) bars.left else bars.right
+                val startInset = if (root.layoutDirection == View.LAYOUT_DIRECTION_RTL) bars.right else bars.left
+                (resolutionBadge.layoutParams as FrameLayout.LayoutParams).let { params ->
+                    if (params.marginStart != startInset + 16.dp()) {
+                        params.marginStart = startInset + 16.dp()
+                        resolutionBadge.layoutParams = params
+                    }
+                }
                 (cropIndicator.layoutParams as FrameLayout.LayoutParams).let { params ->
                     if (params.topMargin != bars.top + 16.dp() || params.marginEnd != endInset + 16.dp()) {
                         params.topMargin = bars.top + 16.dp()

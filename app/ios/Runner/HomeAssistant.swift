@@ -204,72 +204,13 @@ enum StreamChoice {
   }
 }
 
-/// Whether the current network costs money, for picking a doorbell stream.
-final class NetworkCost: @unchecked Sendable {
-  static let shared = NetworkCost()
-  private let monitor = NWPathMonitor()
-
-  private init() {
-    monitor.start(queue: DispatchQueue(label: "nl.niek.doorbellcompanion.network-cost"))
-  }
-
-  /// True on mobile data, a hotspot or Low Data Mode, false on Wi-Fi or Ethernet, nil when offline.
-  var metered: Bool? {
-    let path = monitor.currentPath
-    guard path.status == .satisfied else { return nil }
-    return path.isExpensive || path.isConstrained
-  }
-
-  /// Names the network in use, so speeds learnt at home don't apply to a café. Wi-Fi and Ethernet
-  /// are told apart by their gateway; mobile data counts as one network.
-  var key: String? {
-    let path = monitor.currentPath
-    guard path.status == .satisfied else { return nil }
-    if path.usesInterfaceType(.cellular) { return "cellular" }
-    let transport = path.usesInterfaceType(.wifi) ? "wifi" : path.usesInterfaceType(.wiredEthernet) ? "ethernet" : "other"
-    return "\(transport):\(path.gateways.first.map { "\($0)" } ?? "?")"
-  }
-}
-
-/// Remembers, per network, when a doorbell's sharp stream last stalled, so that network opens only the
-/// light stream for a while. Doorbell streams need little bandwidth, so the network type or a speed test
-/// says less than how the sharp stream actually played.
-enum StreamSpeed {
-  static let stallMemory: Double = 30 * 60
-  private static let stallsKey = "streamStalls"
-  private static let maxNetworks = 20
-
-  static func recentlyStalled(_ stalledAt: Double?, now: Double) -> Bool {
-    guard let stalledAt, stalledAt > 0 else { return false }
-    return now - stalledAt < stallMemory
-  }
-
-  static func recentlyStalled() -> Bool {
-    guard let key = NetworkCost.shared.key else { return false }
-    let stalls = UserDefaults.standard.dictionary(forKey: stallsKey) as? [String: Double] ?? [:]
-    return recentlyStalled(stalls[key], now: Date().timeIntervalSince1970)
-  }
-
-  static func recordStall() {
-    guard let key = NetworkCost.shared.key else { return }
-    var stalls = UserDefaults.standard.dictionary(forKey: stallsKey) as? [String: Double] ?? [:]
-    stalls[key] = Date().timeIntervalSince1970
-    // Forget the networks that stalled longest ago.
-    if stalls.count > maxNetworks {
-      for old in stalls.sorted(by: { $0.value < $1.value }).prefix(stalls.count - maxNetworks) {
-        stalls[old.key] = nil
-      }
-    }
-    UserDefaults.standard.set(stalls, forKey: stallsKey)
-  }
-}
-
 /// Follows a playing stream from receiver stats sampled every few seconds: its bitrate, and whether
 /// frames stopped arriving although the call is connected.
 struct VideoHealth {
   enum Event: Equatable { case bitrate, stall }
 
-  var stallSeconds: Double = 4
+  // A lost packet can freeze the picture until the next keyframe, which comes within seconds.
+  var stallSeconds: Double = 5
   var bitrateSeconds: Double = 10
   private(set) var kbps = 0
   private var lastBytes: Int64 = 0
@@ -287,6 +228,8 @@ struct VideoHealth {
       return []
     }
     if frames > lastFrames {
+      // Playing again, so a later freeze counts as a new stall.
+      reported.remove("stall")
       if playingSince == 0 { playingSince = now }
       progressAt = now
       playedBytes += max(0, bytes - lastBytes)
@@ -632,20 +575,12 @@ final class HomeAssistant {
     }
     let lightest = camera(light: true)
     let sharpest = camera(light: false)
-    let stalled = quality == "auto" && StreamSpeed.recentlyStalled()
-    let upgrade = quality == "light" || stalled || sharpest.camera == lightest.camera ? nil : sharpest
+    let upgrade = quality == "light" || sharpest.camera == lightest.camera ? nil : sharpest
     if streams.count > 1 {
-      NSLog("Doorbell Companion: streams for %@: %@ then %@ (quality=%@, recent stall=%@)", current.camera,
-            lightest.camera, upgrade?.camera ?? "none", quality, String(stalled))
+      NSLog("Doorbell Companion: streams for %@: %@ then %@ (quality=%@)", current.camera,
+            lightest.camera, upgrade?.camera ?? "none", quality)
     }
     return StreamPlan(first: lightest, upgrade: upgrade)
-  }
-
-  /// Whether `camera` is the sharpest of `bell`'s streams, when it has a lighter one.
-  func isSharpestStream(_ camera: String, of bell: Doorbell) -> Bool {
-    let streams = (selectedDoorbell(camera: bell.camera) ?? bell).streamCameras
-    guard let top = streams.map(\.rank).max(), streams.contains(where: { $0.rank < top }) else { return false }
-    return streams.contains { $0.camera == camera && $0.rank == top }
   }
 
   /// Whether any doorbell has more than one stream to choose from.

@@ -281,13 +281,11 @@ class HomeAssistantRemote(
     }
 
     private fun onHealth(event: VideoHealth.Event) {
-        val sharpest = HomeAssistantAuth.isSharpestStream(context, cameraEntityId, streamCameraId)
         when (event) {
             VideoHealth.Event.BITRATE ->
                 Log.i("DoorbellCompanion", "HA video bitrate ${health.kbps} kbps on $streamCameraId")
             VideoHealth.Event.STALL -> {
                 Log.w("DoorbellCompanion", "HA video stalled on $streamCameraId")
-                if (sharpest) StreamSpeed.recordStall(context)
                 main.post { if (!closed) onVideoStall?.invoke() }
             }
         }

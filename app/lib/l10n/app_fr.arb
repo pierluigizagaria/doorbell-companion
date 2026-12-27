@@ -93,7 +93,7 @@
   "followMotionExplanation": "Gardez les mouvements à proximité dans le champ de la caméra lorsque la vidéo occupe tout l’écran.",
   "videoQuality": "Qualité vidéo",
   "videoQualityAuto": "Automatique",
-  "videoQualityAutoExplanation": "Démarre avec le flux le plus léger et passe au plus net dès qu'il est fluide. Sur un réseau où il s'est figé, le léger reste pendant 30 minutes.",
+  "videoQualityAutoExplanation": "Ouvre ensemble le flux léger et le flux net, affiche le premier qui démarre et passe au net dès qu'il est prêt.",
   "videoQualityHigh": "Toujours le plus net",
   "videoQualityLight": "Toujours le plus léger",
   "ringing": "Son des appels",

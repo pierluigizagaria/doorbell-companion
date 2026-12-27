@@ -93,7 +93,7 @@
   "followMotionExplanation": "Bewegungen in der Nähe im Blick behalten, wenn das Video den Bildschirm ausfüllt.",
   "videoQuality": "Videoqualität",
   "videoQualityAuto": "Automatisch",
-  "videoQualityAutoExplanation": "Startet mit dem leichtesten Stream und wechselt zum schärfsten, sobald er flüssig läuft. In einem Netz, in dem er hängen blieb, bleibt 30 Minuten der leichte.",
+  "videoQualityAutoExplanation": "Öffnet den leichten und den scharfen Stream gleichzeitig, zeigt den ersten, der läuft, und wechselt zum scharfen, sobald er bereit ist.",
   "videoQualityHigh": "Immer der schärfste",
   "videoQualityLight": "Immer der leichteste",
   "ringing": "Klingeln",

@@ -1340,28 +1340,18 @@ object HomeAssistantAuth {
         val streams = doorbell.streamCameras
         val lightest = StreamChoice.pick(streams, doorbellCamera, twoWay, true, VideoQuality.AUTO)
         val sharpest = StreamChoice.pick(streams, doorbellCamera, twoWay, false, VideoQuality.AUTO)
-        val stalled = quality == VideoQuality.AUTO && StreamSpeed.recentlyStalled(context)
-        val plan = when {
-            quality == VideoQuality.LIGHT || stalled -> StreamPlan(lightest, null)
+        val plan = when (quality) {
+            VideoQuality.LIGHT -> StreamPlan(lightest, null)
             else -> StreamPlan(lightest, sharpest.takeIf { it != lightest })
         }
         if (streams.size > 1) {
             Log.i(
                 "DoorbellCompanion",
                 "Streams for $doorbellCamera: ${plan.first} then ${plan.upgrade ?: "none"} " +
-                    "(quality=${quality.key}, recent stall=$stalled)",
+                    "(quality=${quality.key})",
             )
         }
         return plan
-    }
-
-    /** Whether [camera] is the sharpest of [doorbellCamera]'s streams, when it has a lighter one. */
-    fun isSharpestStream(context: Context, doorbellCamera: String, camera: String): Boolean {
-        val streams = getSavedDoorbells(context).firstOrNull { it.cameraEntityId == doorbellCamera }?.streamCameras
-            ?: return false
-        if (streams.size < 2) return false
-        val top = streams.maxOf { it.rank }
-        return streams.any { it.entityId == camera && it.rank == top } && streams.any { it.rank < top }
     }
 
     fun supportsTwoWayAudio(context: Context, cameraEntityId: String): Boolean =

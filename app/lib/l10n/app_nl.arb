@@ -93,7 +93,7 @@
   "followMotionExplanation": "Houd beweging in beeld als de video het hele scherm vult.",
   "videoQuality": "Videokwaliteit",
   "videoQualityAuto": "Automatisch",
-  "videoQualityAutoExplanation": "Begint met de lichtste stream en schakelt over naar de scherpste zodra die vloeiend speelt. Op een netwerk waar hij vastliep, blijft de lichte 30 minuten.",
+  "videoQualityAutoExplanation": "Opent de lichte en de scherpe stream tegelijk, toont de eerste die speelt en schakelt over naar de scherpe zodra die klaar is.",
   "videoQualityHigh": "Altijd de scherpste",
   "videoQualityLight": "Altijd de lichtste",
   "ringing": "Belgeluid",

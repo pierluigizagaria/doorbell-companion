@@ -132,6 +132,9 @@ class CallActivity : Activity() {
     private var rendererInitialized = false
     private var firstFrameRendered = false
     private var fillScreen = true
+    private lateinit var cropIndicator: CropIndicator
+    // Rotated frame aspect ratio, written by the render thread.
+    @Volatile private var frameAspect = 0f
     private var sharedCall: SharedCall? = null
     private data class RetainedCall(val shared: SharedCall?, val retryNeeded: Boolean)
     private val audioRetryNeeded get() = answered && focus.playback == CallPlayback.OFF
@@ -227,14 +230,30 @@ class CallActivity : Activity() {
         remoteVideo.setScalingType(videoScale)
         snapshotView.scaleType = imageScale
         updateMotion()
+        showFillCrop()
     }
 
     private fun updateMotion() {
-        motion?.close()
-        motion = null
-        if (fillScreen && firstFrameRendered && HomeAssistantAuth.prefs(this).getBoolean("followMotion", false)) {
-            motion = remoteTrack?.let { MotionSink(it, remoteVideo) }
+        val track = remoteTrack?.takeIf {
+            fillScreen && firstFrameRendered && HomeAssistantAuth.prefs(this).getBoolean("followMotion", false)
         }
+        // Restarting the sink resizes the video and recenters it, so keep one that already follows this track.
+        if (track != null && motion?.track === track) return
+        motion?.close()
+        motion = track?.let { MotionSink(it, remoteVideo) { crop, aspect -> cropIndicator.show(crop, aspect) } }
+    }
+
+    /** Shows the centered fill crop on the map. A motion sink reports its own crop as it moves. */
+    private fun showFillCrop() {
+        if (!::cropIndicator.isInitialized) return
+        val view = remoteVideo.parent as? View
+        if (!fillScreen || !firstFrameRendered || view == null) {
+            cropIndicator.hide()
+            return
+        }
+        if (motion != null) return
+        val aspect = frameAspect
+        cropIndicator.show(Crop.filled(aspect, view.width.toFloat(), view.height.toFloat()), aspect)
     }
 
     private fun iconFor(action: ActionInfo): Drawable? {
@@ -676,12 +695,35 @@ class CallActivity : Activity() {
                 Gravity.BOTTOM,
             )
         )
+        cropIndicator = CropIndicator(this)
+        root.addView(
+            cropIndicator,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            ).apply {
+                topMargin = 48.dp()
+                marginEnd = 16.dp()
+            },
+        )
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) showFillCrop()
+        }
 
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 topOverlay.setPadding(20.dp(), bars.top + 16.dp(), 20.dp(), 28.dp())
                 bottomOverlay.setPadding(20.dp(), 32.dp(), 20.dp(), bars.bottom + 24.dp())
+                val endInset = if (root.layoutDirection == View.LAYOUT_DIRECTION_RTL) bars.left else bars.right
+                (cropIndicator.layoutParams as FrameLayout.LayoutParams).let { params ->
+                    if (params.topMargin != bars.top + 16.dp() || params.marginEnd != endInset + 16.dp()) {
+                        params.topMargin = bars.top + 16.dp()
+                        params.marginEnd = endInset + 16.dp()
+                        cropIndicator.layoutParams = params
+                    }
+                }
                 insets
             }
         }
@@ -772,6 +814,7 @@ class CallActivity : Activity() {
         snapshotView.alpha = 1f
         firstFrameRendered = false
         updateMotion()
+        if (::cropIndicator.isInitialized) cropIndicator.hide()
         val previous = haRemote
         if (!answered) focus.stop()
         haRemote = null
@@ -834,7 +877,13 @@ class CallActivity : Activity() {
         haRemote = connection
         fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
 
-        remoteVideo.init(WebRtcEngine.egl.eglBaseContext, null)
+        remoteVideo.init(WebRtcEngine.egl.eglBaseContext, object : RendererCommon.RendererEvents {
+            override fun onFirstFrameRendered() = Unit
+            override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {
+                frameAspect = if (rotation % 180 == 0) width.toFloat() / height else height.toFloat() / width
+                remoteVideo.post { if (rendererInitialized) showFillCrop() }
+            }
+        })
         // SurfaceEglRenderer reports onFirstFrameRendered before queuing the draw.
         // A zero-scale listener runs once after the buffer swap without reading back a bitmap.
         remoteVideo.addFrameListener({
@@ -851,6 +900,7 @@ class CallActivity : Activity() {
                     }.start()
                 }
                 updateMotion()
+                showFillCrop()
                 val seconds = String.format(resources.configuration.locales[0], "%.1f", ms / 1000.0)
                 setStatus(getString(R.string.androidLiveElapsed, seconds), live = true)
             }

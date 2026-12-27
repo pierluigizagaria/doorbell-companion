@@ -15,8 +15,11 @@ import kotlin.math.ceil
 import kotlin.math.max
 
 /** A second sink only while filling the screen. Playback never waits for the detector. */
-internal class MotionSink(private val track: VideoTrack, private val video: SurfaceViewRenderer) :
-    VideoSink, Choreographer.FrameCallback {
+internal class MotionSink(
+    val track: VideoTrack,
+    private val video: SurfaceViewRenderer,
+    private val onCrop: (Crop, Float) -> Unit = { _, _ -> },
+) : VideoSink, Choreographer.FrameCallback {
     companion object {
         init { System.loadLibrary("motion") }
     }
@@ -42,7 +45,11 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
     private var targetX = 0f
     private var targetY = 0f
     private var lastFrame = 0L
-    private val resize = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> position(false) }
+    // Any child of the viewport relaying out (status text, buttons) lays it out again. Only a new
+    // viewport size moves the crop, so those passes don't cut a glide short and jump the video.
+    private val resize = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) position(false)
+    }
 
     init {
         viewport.addOnLayoutChangeListener(resize)
@@ -131,10 +138,19 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
             pan[3] = 0f
             video.translationX = targetX * width
             video.translationY = targetY * height
+            report(width.toFloat(), height.toFloat())
         } else if (lastFrame == 0L && (targetX != pan[0] || targetY != pan[1])) {
             lastFrame = System.nanoTime()
             clock.postFrameCallback(this)
         }
+    }
+
+    private fun report(width: Float, height: Float) {
+        onCrop(
+            Crop.of(width, height, viewport.width.toFloat(), viewport.height.toFloat(),
+                video.translationX, video.translationY),
+            aspect,
+        )
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -143,6 +159,7 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
         val moving = step(pan, targetX, targetY, seconds)
         video.translationX = pan[0] * video.width
         video.translationY = pan[1] * video.height
+        report(video.width.toFloat(), video.height.toFloat())
         lastFrame = if (moving) frameTimeNanos else 0L
         if (moving) clock.postFrameCallback(this)
     }

@@ -686,6 +686,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   private var displayLink: CADisplayLink?
   private var lastFrame: CFTimeInterval = 0
   private var fillsScreen = true
+  private let cropMap = CropMapView()
 
   init(call: CameraCall, toggleMute: @escaping () -> Void, endCall: @escaping () -> Void) {
     self.call = call
@@ -772,12 +773,14 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     actionMessage.numberOfLines = 3
     actionMessage.isHidden = true
 
-    for child in [header, actionRow, buttons, actionMessage] {
+    for child in [header, actionRow, buttons, actionMessage, cropMap] {
       view.addSubview(child)
       child.translatesAutoresizingMaskIntoConstraints = false
     }
     let guide = view.safeAreaLayoutGuide
     NSLayoutConstraint.activate([
+      cropMap.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
+      cropMap.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
       header.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
       header.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 20),
       header.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -20),
@@ -923,6 +926,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
 
   func detach() {
     stopMotion()
+    cropMap.show(nil, aspect: 0)
     snapshot.layer.removeAllAnimations()
     snapshot.alpha = 1
     videoSize = .zero
@@ -960,9 +964,13 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   }
 
   private func updateMotion() {
+    let wanted = fillsScreen && track != nil && videoSize != .zero &&
+      UserDefaults.standard.bool(forKey: "followMotion")
+    // Restarting recenters the crop, so keep the sink that already follows this track, such as
+    // when a stream switches resolution a few seconds in.
+    if wanted, motion != nil { return }
     stopMotion()
-    guard fillsScreen, let track, videoSize != .zero,
-          UserDefaults.standard.bool(forKey: "followMotion") else { return }
+    guard wanted, let track else { return }
     let sink = MotionSink()
     sink.onFocus = { [weak self] source, point in
       guard let self, self.motion === source, point != self.focus else { return }
@@ -1003,10 +1011,29 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     }
     video.center = CGPoint(x: view.bounds.midX + CGFloat(pan.x) * size.width,
                            y: view.bounds.midY + CGFloat(pan.y) * size.height)
+    updateCropMap()
+  }
+
+  /// Shows the part of the frame on screen, like Home Assistant's minimap while zoomed in.
+  private func updateCropMap() {
+    let bounds = view.bounds
+    guard fillsScreen, videoSize.width > 0, videoSize.height > 0, let video else {
+      cropMap.show(nil, aspect: 0)
+      return
+    }
+    let crop: CGRect
+    if motion != nil {
+      crop = CameraCrop.of(scaled: video.bounds.size, viewport: bounds.size,
+                           offset: CGPoint(x: video.center.x - bounds.midX, y: video.center.y - bounds.midY))
+    } else {
+      crop = CameraCrop.filled(aspect: videoSize.width / videoSize.height, viewport: bounds.size)
+    }
+    cropMap.show(crop, aspect: videoSize.width / videoSize.height)
   }
 
   private func positionVideo() {
     let bounds = view.bounds
+    defer { updateCropMap() }
     guard motion != nil else {
       video?.frame = bounds
       return
@@ -1181,4 +1208,86 @@ private final class GradientView: UIView {
   }
 
   required init?(coder: NSCoder) { nil }
+}
+
+/// The part of a camera frame on screen, as fractions of the whole frame.
+enum CameraCrop {
+  /// A frame scaled to `scaled`, centered in `viewport` and moved by `offset`.
+  static func of(scaled: CGSize, viewport: CGSize, offset: CGPoint = .zero) -> CGRect {
+    guard scaled.width > 0, scaled.height > 0, viewport.width > 0, viewport.height > 0 else {
+      return CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+    let width = min(1, viewport.width / scaled.width)
+    let height = min(1, viewport.height / scaled.height)
+    let left = ((scaled.width - viewport.width) / 2 - offset.x) / scaled.width
+    let top = ((scaled.height - viewport.height) / 2 - offset.y) / scaled.height
+    return CGRect(x: max(0, min(1 - width, left)), y: max(0, min(1 - height, top)),
+                  width: width, height: height)
+  }
+
+  /// The centered crop of an aspect-fill view.
+  static func filled(aspect: CGFloat, viewport: CGSize) -> CGRect {
+    guard aspect > 0, viewport.width > 0, viewport.height > 0 else {
+      return CGRect(x: 0, y: 0, width: 1, height: 1)
+    }
+    let scaled = CGSize(width: max(viewport.width, viewport.height * aspect),
+                        height: max(viewport.height, viewport.width / aspect))
+    return of(scaled: scaled, viewport: viewport)
+  }
+
+  static func isCropped(_ crop: CGRect) -> Bool { crop.width < 0.995 || crop.height < 0.995 }
+}
+
+/// The whole frame with the part on screen outlined, like the minimap Home Assistant's camera
+/// player shows while zoomed in, so it is clear the crop is digital and where in the frame it is.
+/// It isn't mirrored in right-to-left languages, because the video isn't either.
+private final class CropMapView: UIView {
+  private let area = UIView()
+  private var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+  private var width: NSLayoutConstraint!
+  private var height: NSLayoutConstraint!
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    isAccessibilityElement = false
+    accessibilityElementsHidden = true
+    alpha = 0
+    clipsToBounds = true
+    backgroundColor = UIColor(white: 0, alpha: 0.45)
+    layer.cornerRadius = 4
+    layer.borderWidth = 1
+    layer.borderColor = UIColor(white: 1, alpha: 0.3).cgColor
+    area.backgroundColor = UIColor(white: 1, alpha: 0.2)
+    area.layer.cornerRadius = 2
+    area.layer.borderWidth = 1.5
+    area.layer.borderColor = UIColor.white.cgColor
+    addSubview(area)
+    width = widthAnchor.constraint(equalToConstant: 64)
+    height = heightAnchor.constraint(equalToConstant: 36)
+    NSLayoutConstraint.activate([width, height])
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  /// Shows `crop` of a frame with `aspect`, or hides the map when `crop` is nil or uncropped.
+  func show(_ crop: CGRect?, aspect: CGFloat) {
+    guard let crop, CameraCrop.isCropped(crop), aspect > 0 else {
+      if alpha > 0 { UIView.animate(withDuration: 0.15) { self.alpha = 0 } }
+      return
+    }
+    // The longer side is 64 points, as in Home Assistant.
+    let ratio = max(0.25, min(4, aspect))
+    width.constant = ratio >= 1 ? 64 : 64 * ratio
+    height.constant = ratio >= 1 ? 64 / ratio : 64
+    self.crop = crop
+    setNeedsLayout()
+    if alpha < 1 { UIView.animate(withDuration: 0.15) { self.alpha = 1 } }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    area.frame = CGRect(x: crop.minX * bounds.width, y: crop.minY * bounds.height,
+                        width: crop.width * bounds.width, height: crop.height * bounds.height)
+  }
 }

@@ -3,20 +3,17 @@ package nl.niek.doorbellcompanion
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
-import android.view.View
-import android.view.ViewGroup
-import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.ceil
-import kotlin.math.max
 
 /** A second sink only while filling the screen. Playback never waits for the detector. */
-internal class MotionSink(private val track: VideoTrack, private val video: SurfaceViewRenderer) :
-    VideoSink, Choreographer.FrameCallback {
+internal class MotionSink(
+    val track: VideoTrack,
+    private val video: VideoTextureView,
+) : VideoSink, Choreographer.FrameCallback {
     companion object {
         init { System.loadLibrary("motion") }
     }
@@ -33,7 +30,6 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
     private val busy = AtomicBoolean()
     private var nextSample = 0L
     private var closed = false
-    private val viewport = video.parent as View
     private var aspect = 0f
     private var x = 0.5f
     private var y = 0.5f
@@ -42,24 +38,16 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
     private var targetX = 0f
     private var targetY = 0f
     private var lastFrame = 0L
-    private val resize = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> position(false) }
 
     init {
-        viewport.addOnLayoutChangeListener(resize)
         track.addSink(this)
     }
 
     fun close() {
         closed = true
         track.removeSink(this)
-        viewport.removeOnLayoutChangeListener(resize)
         clock.removeFrameCallback(this)
-        video.translationX = 0f
-        video.translationY = 0f
-        video.layoutParams = video.layoutParams.apply {
-            width = ViewGroup.LayoutParams.WRAP_CONTENT
-            height = ViewGroup.LayoutParams.WRAP_CONTENT
-        }
+        video.recenter()
     }
 
     override fun onFrame(frame: VideoFrame) {
@@ -105,23 +93,11 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
         }
     }
 
-    // Give the centered surface the full scaled frame. Only translate the overflow.
+    // Offsets are fractions of the scaled frame. Only the part that overflows the screen can move.
     private fun position(animate: Boolean) {
-        val w = viewport.width
-        val h = viewport.height
-        if (aspect <= 0 || w == 0 || h == 0) return
-        val width = max(w, ceil(h * aspect).toInt())
-        val height = max(h, ceil(w / aspect).toInt())
-        if (video.layoutParams.width != width || video.layoutParams.height != height) {
-            video.layoutParams = video.layoutParams.apply {
-                this.width = width
-                this.height = height
-            }
-        }
-        val dx = (width - w) / 2f
-        val dy = (height - h) / 2f
-        targetX = (0.5f - x).coerceIn(-dx / width, dx / width)
-        targetY = (0.5f - y).coerceIn(-dy / height, dy / height)
+        val (limitX, limitY) = video.panLimits()
+        targetX = (0.5f - x).coerceIn(-limitX, limitX)
+        targetY = (0.5f - y).coerceIn(-limitY, limitY)
         if (!animate) {
             clock.removeFrameCallback(this)
             lastFrame = 0L
@@ -129,8 +105,7 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
             pan[1] = targetY
             pan[2] = 0f
             pan[3] = 0f
-            video.translationX = targetX * width
-            video.translationY = targetY * height
+            video.setPan(targetX, targetY)
         } else if (lastFrame == 0L && (targetX != pan[0] || targetY != pan[1])) {
             lastFrame = System.nanoTime()
             clock.postFrameCallback(this)
@@ -141,8 +116,7 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
         if (closed) return
         val seconds = (frameTimeNanos - lastFrame).coerceAtLeast(0L) / 1e9f
         val moving = step(pan, targetX, targetY, seconds)
-        video.translationX = pan[0] * video.width
-        video.translationY = pan[1] * video.height
+        video.setPan(pan[0], pan[1])
         lastFrame = if (moving) frameTimeNanos else 0L
         if (moving) clock.postFrameCallback(this)
     }

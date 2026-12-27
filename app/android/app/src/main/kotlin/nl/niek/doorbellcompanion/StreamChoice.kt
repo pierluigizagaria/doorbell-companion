@@ -71,15 +71,15 @@ object StreamChoice {
 
     /**
      * The stream to open. Cameras with two-way audio come first, so the visitor can be answered
-     * even when only a lighter stream can talk. Among the rest, an unmetered network such as
-     * Wi-Fi gets the sharpest stream and a metered one, such as mobile data, the lightest.
-     * An unknown network keeps [fallback], the camera discovery picked for the doorbell.
+     * even when only a lighter stream can talk. Among the rest, [light] false gets the sharpest
+     * stream and true the lightest; null, when nothing is known about the network, keeps
+     * [fallback], the camera discovery picked for the doorbell.
      */
     fun pick(
         streams: List<StreamCamera>,
         fallback: String,
         twoWay: Set<String>,
-        metered: Boolean?,
+        light: Boolean?,
         quality: VideoQuality,
     ): String {
         val talking = streams.filter { it.entityId in twoWay }
@@ -88,7 +88,7 @@ object StreamChoice {
         val light = when (quality) {
             VideoQuality.HIGH -> false
             VideoQuality.LIGHT -> true
-            VideoQuality.AUTO -> metered ?: return candidates.firstOrNull { it.entityId == fallback }?.entityId
+            VideoQuality.AUTO -> light ?: return candidates.firstOrNull { it.entityId == fallback }?.entityId
                 ?: candidates.maxBy { it.rank }.entityId
         }
         val rank = if (light) candidates.minOf { it.rank } else candidates.maxOf { it.rank }

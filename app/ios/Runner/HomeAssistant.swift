@@ -178,9 +178,9 @@ enum StreamChoice {
   }
 
   /// The stream to open. Cameras with two-way audio come first, so the visitor can be answered even
-  /// when only a lighter stream can talk. Among the rest, an unmetered network such as Wi-Fi gets the
-  /// sharpest stream and a metered one, such as mobile data, the lightest. An unknown network keeps
-  /// `fallback`, the camera discovery picked for the doorbell.
+  /// when only a lighter stream can talk. Among the rest, `metered` false gets the sharpest stream and
+  /// true the lightest (the caller passes what speed measurements say, or whether the network is
+  /// metered); nil keeps `fallback`, the camera discovery picked for the doorbell.
   static func pick(_ streams: [StreamCamera], fallback: String, metered: Bool?, quality: String) -> String {
     let talking = streams.filter(\.talkback)
     let candidates = talking.isEmpty ? streams : talking
@@ -218,6 +218,164 @@ final class NetworkCost: @unchecked Sendable {
     let path = monitor.currentPath
     guard path.status == .satisfied else { return nil }
     return path.isExpensive || path.isConstrained
+  }
+
+  /// Names the network in use, so speeds learnt at home don't apply to a café. Wi-Fi and Ethernet
+  /// are told apart by their gateway; mobile data counts as one network.
+  var key: String? {
+    let path = monitor.currentPath
+    guard path.status == .satisfied else { return nil }
+    if path.usesInterfaceType(.cellular) { return "cellular" }
+    let transport = path.usesInterfaceType(.wifi) ? "wifi" : path.usesInterfaceType(.wiredEthernet) ? "ethernet" : "other"
+    return "\(transport):\(path.gateways.first.map { "\($0)" } ?? "?")"
+  }
+}
+
+/// What the app has learnt about video on one network: how fast a snapshot downloaded from Home
+/// Assistant, and when the sharpest stream last played smoothly or stalled. The download covers the
+/// whole path a call takes, so away from home it includes the home connection's upload.
+struct NetworkHistory: Codable, Equatable {
+  var probeKbps: Int?
+  var probeAt: Double = 0
+  var smoothAt: Double = 0
+  var stalledAt: Double = 0
+  var seenAt: Double = 0
+}
+
+/// Picks between a doorbell's sharpest and lightest stream from measured speed and past calls.
+enum StreamSpeed {
+  static let stallMemory: Double = 30 * 60
+  static let smoothMemory: Double = 7 * 24 * 3600
+  static let probeMemory: Double = 15 * 60
+  static let defaultSharpKbps = 4_000
+  static let margin = 1.5
+  static let minProbeBytes = 16 * 1024
+  private static let networksKey = "streamNetworks"
+  private static let bitratesKey = "streamBitrates"
+  private static let maxNetworks = 20
+
+  /// True for the sharpest stream, false for the lightest, nil when nothing is known.
+  ///
+  /// A snapshot download is a lower bound on speed (a short transfer never reaches full speed), so it
+  /// can prove a network fast enough but never too slow. Playing the sharp stream is the real test: a
+  /// stall sends this network to the light stream for a while, smooth playback keeps it on the sharp one.
+  static func wantsSharp(_ history: NetworkHistory?, sharpKbps: Int?, now: Double) -> Bool? {
+    guard let history else { return nil }
+    if history.stalledAt > 0, now - history.stalledAt < stallMemory { return false }
+    if let probe = history.probeKbps, now - history.probeAt < probeMemory,
+       Double(probe) >= Double(sharpKbps ?? defaultSharpKbps) * margin {
+      return true
+    }
+    if history.smoothAt > 0, now - history.smoothAt < smoothMemory { return true }
+    return nil
+  }
+
+  /// Download speed of `bytes` read in `millis` after the response headers, or nil if too small to tell.
+  static func probeKbps(bytes: Int, millis: Int) -> Int? {
+    guard bytes >= minProbeBytes else { return nil }
+    return min(1_000_000, bytes * 8 / max(1, millis))
+  }
+
+  static func history(_ key: String) -> NetworkHistory? { networks()[key] }
+
+  static func recordProbe(_ kbps: Int) {
+    update { entry, now in
+      // Keep the faster of two downloads close together; both are lower bounds.
+      let recent = now - entry.probeAt < probeMemory
+      entry.probeKbps = recent ? max(kbps, entry.probeKbps ?? 0) : kbps
+      entry.probeAt = now
+    }
+  }
+
+  static func recordSmooth() { update { entry, now in entry.smoothAt = now } }
+
+  static func recordStall() {
+    update { entry, now in
+      entry.stalledAt = now
+      entry.smoothAt = 0
+    }
+  }
+
+  static func bitrate(_ camera: String) -> Int? {
+    (UserDefaults.standard.dictionary(forKey: bitratesKey)?[camera] as? Int).flatMap { $0 > 0 ? $0 : nil }
+  }
+
+  static func recordBitrate(_ camera: String, kbps: Int) {
+    var all = UserDefaults.standard.dictionary(forKey: bitratesKey) ?? [:]
+    let previous = all[camera] as? Int ?? 0
+    // Smooth over scenes that compress well or badly.
+    all[camera] = previous > 0 ? (previous * 3 + kbps) / 4 : kbps
+    UserDefaults.standard.set(all, forKey: bitratesKey)
+  }
+
+  private static func networks() -> [String: NetworkHistory] {
+    guard let data = UserDefaults.standard.data(forKey: networksKey),
+          let decoded = try? JSONDecoder().decode([String: NetworkHistory].self, from: data) else { return [:] }
+    return decoded
+  }
+
+  private static func update(_ change: (inout NetworkHistory, Double) -> Void) {
+    guard let key = NetworkCost.shared.key else { return }
+    var all = networks()
+    let now = Date().timeIntervalSince1970
+    var entry = all[key] ?? NetworkHistory()
+    change(&entry, now)
+    entry.seenAt = now
+    all[key] = entry
+    // Forget the networks seen longest ago.
+    if all.count > maxNetworks {
+      for old in all.sorted(by: { $0.value.seenAt < $1.value.seenAt }).prefix(all.count - maxNetworks) {
+        all[old.key] = nil
+      }
+    }
+    if let data = try? JSONEncoder().encode(all) { UserDefaults.standard.set(data, forKey: networksKey) }
+  }
+}
+
+/// Follows a playing stream from receiver stats sampled every few seconds: its bitrate, whether it
+/// played smoothly for a while, and whether frames stopped arriving although the call is connected.
+struct VideoHealth {
+  enum Event: Equatable { case bitrate, smooth, stall }
+
+  var stallSeconds: Double = 4
+  var smoothSeconds: Double = 20
+  var bitrateSeconds: Double = 10
+  private(set) var kbps = 0
+  private var lastBytes: Int64 = 0
+  private var lastFrames: Int64 = 0
+  private var lastAt: Double = 0
+  private var progressAt: Double = 0
+  private var playingSince: Double = 0
+  private var playedBytes: Int64 = 0
+  private var playedSeconds: Double = 0
+  private var reported: Set<String> = []
+
+  mutating func sample(bytes: Int64, frames: Int64, now: Double) -> [Event] {
+    guard lastAt > 0 else {
+      (lastBytes, lastFrames, lastAt) = (bytes, frames, now)
+      return []
+    }
+    if frames > lastFrames {
+      if playingSince == 0 { playingSince = now }
+      progressAt = now
+      playedBytes += max(0, bytes - lastBytes)
+      playedSeconds += now - lastAt
+    }
+    (lastBytes, lastFrames, lastAt) = (bytes, frames, now)
+    var events: [Event] = []
+    if playingSince > 0, now - progressAt >= stallSeconds, reported.insert("stall").inserted {
+      events.append(.stall)
+    }
+    if playedSeconds >= bitrateSeconds, !reported.contains("bitrate") {
+      kbps = Int(Double(playedBytes) * 8 / 1000 / playedSeconds)
+      reported.insert("bitrate")
+      events.append(.bitrate)
+    }
+    if !reported.contains("stall"), playingSince > 0, now - playingSince >= smoothSeconds, progressAt == now,
+       reported.insert("smooth").inserted {
+      events.append(.smooth)
+    }
+    return events
   }
 }
 
@@ -532,15 +690,29 @@ final class HomeAssistant {
     let current = selectedDoorbell(camera: bell.camera) ?? bell
     let streams = current.streamCameras
     let quality = UserDefaults.standard.string(forKey: "videoQuality") ?? "auto"
+    let sharpest = streams.max { $0.rank < $1.rank }?.camera
+    let sharp = NetworkCost.shared.key.flatMap {
+      StreamSpeed.wantsSharp(StreamSpeed.history($0), sharpKbps: sharpest.flatMap(StreamSpeed.bitrate),
+                             now: Date().timeIntervalSince1970)
+    }
+    // Without a measurement yet, Wi-Fi tries the sharp stream and mobile data the light one.
     let metered = NetworkCost.shared.metered
-    let chosen = StreamChoice.pick(streams, fallback: current.camera, metered: metered, quality: quality)
+    let light = sharp.map { !$0 } ?? metered
+    let chosen = StreamChoice.pick(streams, fallback: current.camera, metered: light, quality: quality)
     if streams.count > 1 {
-      NSLog("Doorbell Companion: streaming %@ for %@ (metered=%@, quality=%@)", chosen, current.camera,
-            metered.map { String($0) } ?? "unknown", quality)
+      NSLog("Doorbell Companion: streaming %@ for %@ (measured=%@, metered=%@, quality=%@)", chosen, current.camera,
+            sharp.map { $0 ? "sharp" : "light" } ?? "none", metered.map { String($0) } ?? "unknown", quality)
     }
     return streams.first { $0.camera == chosen }
       ?? StreamCamera(camera: current.camera, rank: StreamChoice.medium, talkback: current.talkback,
                       dataChannel: current.dataChannel)
+  }
+
+  /// Whether `camera` is the sharpest of `bell`'s streams, when it has a lighter one.
+  func isSharpestStream(_ camera: String, of bell: Doorbell) -> Bool {
+    let streams = (selectedDoorbell(camera: bell.camera) ?? bell).streamCameras
+    guard let top = streams.map(\.rank).max(), streams.contains(where: { $0.rank < top }) else { return false }
+    return streams.contains { $0.camera == camera && $0.rank == top }
   }
 
   /// Whether any doorbell has more than one stream to choose from.
@@ -1553,14 +1725,23 @@ final class HomeAssistant {
   }
 
   func snapshot(at endpoint: URL, camera: String, token: String) async throws -> Data {
-    try await request(at: endpoint, path: "api/camera_proxy/\(camera)", token: token)
+    let timer = TransferTimer()
+    let data = try await request(at: endpoint, path: "api/camera_proxy/\(camera)", token: token, delegate: timer)
+    // The download crossed the same path a call takes, so it measures this network.
+    if let metrics = timer.metrics, let start = metrics.responseStartDate, let end = metrics.responseEndDate,
+       let kbps = StreamSpeed.probeKbps(bytes: Int(metrics.countOfResponseBodyBytesReceived),
+                                        millis: Int(end.timeIntervalSince(start) * 1000)) {
+      StreamSpeed.recordProbe(kbps)
+    }
+    return data
   }
 
   /// Plain-HTTP addresses other than the sign-in URL must confirm the Home Assistant instance ID over mDNS
   /// before they receive credentials. HTTPS requests in the same race never wait.
-  private func perform(_ request: URLRequest, at endpoint: URL) async throws -> (Data, URLResponse) {
+  private func perform(_ request: URLRequest, at endpoint: URL,
+                       delegate: URLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
     guard await verifyLocalEndpoint(endpoint) else { throw URLError(.cannotConnectToHost) }
-    return try await session.data(for: request)
+    return try await session.data(for: request, delegate: delegate)
   }
 
   private func verifyLocalEndpoint(_ endpoint: URL) async -> Bool {
@@ -1680,7 +1861,8 @@ final class HomeAssistant {
   }
 
   private func request(at url: URL, path: String, token: String? = nil, json: JSON? = nil,
-                       method: String? = nil, allowMissing: Bool = false) async throws -> Data {
+                       method: String? = nil, allowMissing: Bool = false,
+                       delegate: URLSessionTaskDelegate? = nil) async throws -> Data {
     var request = URLRequest(url: url.appendingPathComponent(path), timeoutInterval: 8)
     request.httpMethod = method ?? (json == nil ? "GET" : "POST")
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -1688,7 +1870,7 @@ final class HomeAssistant {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.httpBody = try JSONSerialization.data(withJSONObject: json)
     }
-    let (data, response) = try await perform(request, at: url)
+    let (data, response) = try await perform(request, at: url, delegate: delegate)
     guard let status = (response as? HTTPURLResponse)?.statusCode else { throw URLError(.badServerResponse) }
     // The automation editor returns 400 for an automation that is already absent.
     let missingAutomation = allowMissing && status == 400 &&
@@ -2372,4 +2554,13 @@ enum SecretBox {
 
 private extension UInt32 {
   func rotatedLeft(_ n: UInt32) -> UInt32 { (self << n) | (self >> (32 - n)) }
+}
+
+/// Keeps the timing of one request, to measure how fast its body downloaded.
+final class TransferTimer: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  private(set) var metrics: URLSessionTaskTransactionMetrics?
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+    self.metrics = metrics.transactionMetrics.last
+  }
 }

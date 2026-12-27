@@ -58,6 +58,19 @@ final class StreamChoiceTests: XCTestCase {
   }
 }
 
+final class VideoBadgeTests: XCTestCase {
+  func testLabelsCommonCameraResolutions() {
+    XCTAssertEqual(VideoBadge.label(width: 640, height: 360), "SD")
+    XCTAssertEqual(VideoBadge.label(width: 1280, height: 720), "HD")
+    XCTAssertEqual(VideoBadge.label(width: 1920, height: 1080), "HD")
+    XCTAssertEqual(VideoBadge.label(width: 2304, height: 1296), "2K")
+    XCTAssertEqual(VideoBadge.label(width: 2560, height: 1440), "2K")
+    XCTAssertEqual(VideoBadge.label(width: 3840, height: 2160), "4K")
+    XCTAssertEqual(VideoBadge.label(width: 1080, height: 1920), "HD")
+    XCTAssertNil(VideoBadge.label(width: 0, height: 0))
+  }
+}
+
 final class StreamHealthTests: XCTestCase {
   func testVideoHealthReportsBitrateAndStall() {
     var health = VideoHealth()

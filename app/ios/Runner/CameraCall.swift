@@ -927,6 +927,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   private var resumeTask: Task<Void, Never>?
   private var fillsScreen = true
   private let cropMap = CropMapView()
+  private let resolutionBadge = PaddedLabel()
 
   init(call: CameraCall, toggleMute: @escaping () -> Void, endCall: @escaping () -> Void) {
     self.call = call
@@ -1014,7 +1015,13 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     actionMessage.numberOfLines = 3
     actionMessage.isHidden = true
 
-    for child in [header, actionRow, buttons, actionMessage, cropMap] {
+    resolutionBadge.font = .systemFont(ofSize: 11, weight: .bold)
+    resolutionBadge.textColor = .white
+    resolutionBadge.backgroundColor = UIColor(red: 15 / 255, green: 17 / 255, blue: 21 / 255, alpha: 0.55)
+    resolutionBadge.layer.cornerRadius = 6
+    resolutionBadge.layer.masksToBounds = true
+    resolutionBadge.isHidden = true
+    for child in [header, actionRow, buttons, actionMessage, cropMap, resolutionBadge] {
       view.addSubview(child)
       child.translatesAutoresizingMaskIntoConstraints = false
     }
@@ -1022,6 +1029,8 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     NSLayoutConstraint.activate([
       cropMap.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
       cropMap.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+      resolutionBadge.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
+      resolutionBadge.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
       header.topAnchor.constraint(equalTo: guide.topAnchor, constant: 16),
       header.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 20),
       header.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -20),
@@ -1168,6 +1177,7 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
   func detach() {
     stopMotion()
     cropMap.show(nil, aspect: 0)
+    resolutionBadge.isHidden = true
     snapshot.layer.removeAllAnimations()
     snapshot.alpha = 1
     videoSize = .zero
@@ -1392,6 +1402,10 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
       guard let self, let video = self.video, video === videoView else { return }
       let firstSize = self.videoSize == .zero
       self.videoSize = size
+      let label = VideoBadge.label(width: Int(size.width), height: Int(size.height))
+      self.resolutionBadge.text = label
+      self.resolutionBadge.accessibilityLabel = label.map { "\($0), \(Int(size.width))×\(Int(size.height))" }
+      self.resolutionBadge.isHidden = label == nil
       self.updateMotion()
       self.positionVideo()
       guard firstSize else { return }
@@ -1636,5 +1650,19 @@ final class FrameCounter: NSObject, RTCVideoRenderer, @unchecked Sendable {
     lock.unlock()
     guard stable, let onStable else { return }
     Task { @MainActor in onStable(pixels) }
+  }
+}
+
+/// A label with room around its text, for small badges.
+final class PaddedLabel: UILabel {
+  var insets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
+
+  override func drawText(in rect: CGRect) {
+    super.drawText(in: rect.inset(by: insets))
+  }
+
+  override var intrinsicContentSize: CGSize {
+    let size = super.intrinsicContentSize
+    return CGSize(width: size.width + insets.left + insets.right, height: size.height + insets.top + insets.bottom)
   }
 }

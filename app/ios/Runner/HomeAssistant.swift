@@ -204,6 +204,22 @@ enum StreamChoice {
   }
 }
 
+/// The short quality label shown on live video, from the decoded resolution.
+enum VideoBadge {
+  /// Uses the shorter side, so a portrait stream gets the same label as its landscape twin.
+  /// Cameras sold as 2K send 2304x1296 or 2560x1440, so 2K starts at 1296 lines.
+  static func label(width: Int, height: Int) -> String? {
+    let lines = min(width, height)
+    switch lines {
+    case ...0: return nil
+    case 2160...: return "4K"
+    case 1296...: return "2K"
+    case 720...: return "HD"
+    default: return "SD"
+    }
+  }
+}
+
 /// Follows a playing stream from receiver stats sampled every few seconds: its bitrate, and whether
 /// frames stopped arriving although the call is connected.
 struct VideoHealth {

@@ -136,6 +136,8 @@ class CallActivity : Activity() {
     private data class RetainedCall(val shared: SharedCall?, val retryNeeded: Boolean)
     private val audioRetryNeeded get() = answered && focus.playback == CallPlayback.OFF
     private var answered = false
+    // One automatic restart when video stalls, so a broken stream can't loop.
+    private var stallRestartUsed = false
     private var muted = false
     private var ringId: Long = 0L
     private val backgroundAction get() = CallBackgroundAction.forSession(
@@ -833,6 +835,16 @@ class CallActivity : Activity() {
         val connection = prewarmed ?: HomeAssistantRemote(applicationContext, entityId)
         haRemote = connection
         fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
+        connection.onVideoStall = {
+            // Reopen frozen video while nobody is talking: Live View, or a ring not answered yet.
+            // The stall is remembered, so a sharp stream that froze reopens as the light one.
+            if (isCurrent() && !stallRestartUsed && (!answered || ringId == 0L)) {
+                stallRestartUsed = true
+                timing?.mark("video_stall_restart")
+                closeCameraConnection()
+                reconnectCamera()
+            }
+        }
 
         remoteVideo.init(WebRtcEngine.egl.eglBaseContext, null)
         // SurfaceEglRenderer reports onFirstFrameRendered before queuing the draw.

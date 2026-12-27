@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
@@ -1320,13 +1321,37 @@ object HomeAssistantAuth {
         val doorbell = getSavedDoorbells(context).firstOrNull { it.cameraEntityId == doorbellCamera }
             ?: return doorbellCamera
         val twoWay = prefs(context).getStringSet("ha_two_way_cameras", emptySet()).orEmpty()
-        val metered = isMetered(context)
         val quality = videoQuality(context)
-        val chosen = StreamChoice.pick(doorbell.streamCameras, doorbellCamera, twoWay, metered, quality)
+        val network = StreamSpeed.networkKey(context)
+        val sharpest = doorbell.streamCameras.maxByOrNull { it.rank }?.entityId
+        val sharp = network?.let {
+            StreamSpeed.wantsSharp(
+                StreamSpeed.history(context, it),
+                sharpest?.let { camera -> StreamSpeed.bitrate(context, camera) },
+                System.currentTimeMillis(),
+            )
+        }
+        // Without a measurement yet, Wi-Fi tries the sharp stream and mobile data the light one.
+        val metered = isMetered(context)
+        val light = sharp?.not() ?: metered
+        val chosen = StreamChoice.pick(doorbell.streamCameras, doorbellCamera, twoWay, light, quality)
         if (doorbell.streamCameras.size > 1) {
-            Log.i("DoorbellCompanion", "Streaming $chosen for $doorbellCamera (metered=$metered, quality=${quality.key})")
+            Log.i(
+                "DoorbellCompanion",
+                "Streaming $chosen for $doorbellCamera (network=${network?.substringBefore(':')}, " +
+                    "measured=${sharp?.let { if (it) "sharp" else "light" } ?: "none"}, metered=$metered, quality=${quality.key})",
+            )
         }
         return chosen
+    }
+
+    /** Whether [camera] is the sharpest of [doorbellCamera]'s streams, when it has a lighter one. */
+    fun isSharpestStream(context: Context, doorbellCamera: String, camera: String): Boolean {
+        val streams = getSavedDoorbells(context).firstOrNull { it.cameraEntityId == doorbellCamera }?.streamCameras
+            ?: return false
+        if (streams.size < 2) return false
+        val top = streams.maxOf { it.rank }
+        return streams.any { it.entityId == camera && it.rank == top } && streams.any { it.rank < top }
     }
 
     fun supportsTwoWayAudio(context: Context, cameraEntityId: String): Boolean =
@@ -1730,7 +1755,12 @@ object HomeAssistantAuth {
         val endpoint = urls.singleOrNull() ?: firstReachableEndpoint(urls, token) ?: return null
         val request = haRequest(endpoint, token, "/api/camera_proxy/$camera").build()
         return httpClient.newCall(request).execute().use { response ->
-            if (response.isSuccessful) response.body?.bytes() else null
+            if (!response.isSuccessful) return@use null
+            val started = SystemClock.elapsedRealtime()
+            response.body?.bytes()?.also { bytes ->
+                StreamSpeed.probeKbps(bytes.size, SystemClock.elapsedRealtime() - started)
+                    ?.let { StreamSpeed.recordProbe(context, it) }
+            }
         }
     }
 

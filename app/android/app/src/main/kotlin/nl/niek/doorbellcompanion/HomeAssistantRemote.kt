@@ -242,6 +242,46 @@ class HomeAssistantRemote(
     private val localCandidates = mutableListOf<IceCandidate>()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
+    /** Called on the main thread when frames stop arriving although the stream is connected. */
+    @Volatile var onVideoStall: (() -> Unit)? = null
+    private val health = VideoHealth()
+    private val healthCheck = object : Runnable {
+        override fun run() {
+            if (closed) return
+            schedule { sampleVideoHealth() }
+            main.postDelayed(this, 2_000)
+        }
+    }
+
+    private fun sampleVideoHealth() {
+        val pc = peer ?: return
+        pc.getStats { report ->
+            val video = report.statsMap.values.firstOrNull {
+                it.type == "inbound-rtp" && it.members["kind"] == "video"
+            } ?: return@getStats
+            val bytes = (video.members["bytesReceived"] as? Number)?.toLong() ?: return@getStats
+            val frames = (video.members["framesDecoded"] as? Number)?.toLong() ?: return@getStats
+            val now = SystemClock.elapsedRealtime()
+            schedule { health.sample(bytes, frames, now).forEach(::onHealth) }
+        }
+    }
+
+    private fun onHealth(event: VideoHealth.Event) {
+        val sharpest = HomeAssistantAuth.isSharpestStream(context, cameraEntityId, streamCameraId)
+        when (event) {
+            VideoHealth.Event.BITRATE -> {
+                Log.i("DoorbellCompanion", "HA video bitrate ${health.kbps} kbps on $streamCameraId")
+                StreamSpeed.recordBitrate(context, streamCameraId, health.kbps)
+            }
+            VideoHealth.Event.SMOOTH -> if (sharpest) StreamSpeed.recordSmooth(context)
+            VideoHealth.Event.STALL -> {
+                Log.w("DoorbellCompanion", "HA video stalled on $streamCameraId")
+                if (sharpest) StreamSpeed.recordStall(context)
+                main.post { if (!closed) onVideoStall?.invoke() }
+            }
+        }
+    }
+
     private fun schedule(block: () -> Unit) {
         if (closed) return
         try {
@@ -441,11 +481,15 @@ class HomeAssistantRemote(
                     snapshotCalls.remove(call)
                     response.use { resp ->
                         if (!resp.isSuccessful || closed || !needsSnapshot() || snapshotDelivered.get()) return
+                        val started = SystemClock.elapsedRealtime()
                         val bytes = try { resp.body?.bytes() } catch (_: Exception) { null } ?: return
+                        val readMs = SystemClock.elapsedRealtime() - started
                         if (bytes.isEmpty() || closed || !needsSnapshot()) return
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
                         if (!closed && needsSnapshot() && snapshotDelivered.compareAndSet(false, true)) {
                             timing?.mark("snapshot_loaded", "endpoint=$label bytes=${bytes.size} size=${bmp.width}x${bmp.height}")
+                            // The download crossed the same path the video will, so it measures this network.
+                            StreamSpeed.probeKbps(bytes.size, readMs)?.let { StreamSpeed.recordProbe(context, it) }
                             cancelSnapshotCalls()
                             if (!firstFrameDecoded) {
                                 latestSnapshot = bmp
@@ -699,6 +743,8 @@ class HomeAssistantRemote(
                                 main.removeCallbacks(connectionTimeout)
                                 timing?.mark("ice_${state.name.lowercase()}")
                                 logSelectedCandidatePair()
+                                main.removeCallbacks(healthCheck)
+                                main.postDelayed(healthCheck, 2_000)
                             }
                             PeerConnection.IceConnectionState.DISCONNECTED ->
                                 main.postDelayed(mediaDisconnectTimeout, 2_000)
@@ -1048,6 +1094,7 @@ class HomeAssistantRemote(
         closed = true
         main.removeCallbacks(connectionTimeout)
         main.removeCallbacks(mediaDisconnectTimeout)
+        main.removeCallbacks(healthCheck)
         latestSnapshot = null
         ringSnapshotListener = null
         cancelSnapshotCalls()

@@ -31,6 +31,10 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   private var snapshotTask: Task<Void, Never>?
   private var attempt = 0
   private var automaticRetryUsed = false
+  private var healthTask: Task<Void, Never>?
+  private var health = VideoHealth()
+  // One automatic restart when video stalls, so a broken stream can't loop.
+  private var stallRestartUsed = false
   private(set) var iceConnected = false
   private var sessionID: String?
   private var localCandidates: [RTCIceCandidate] = []
@@ -139,6 +143,63 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     status = message
     self.canRetry = canRetry
     didChange?()
+  }
+
+  /// Samples receiver stats every two seconds while `peer` is the connection.
+  private func watchVideoHealth(_ peer: RTCPeerConnection) {
+    healthTask?.cancel()
+    healthTask = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        guard !Task.isCancelled, let self, self.connection === peer else { return }
+        guard let (bytes, frames) = await Self.videoCounters(peer), !Task.isCancelled,
+              self.connection === peer else { continue }
+        for event in self.health.sample(bytes: bytes, frames: frames, now: ProcessInfo.processInfo.systemUptime) {
+          self.onHealth(event)
+        }
+      }
+    }
+  }
+
+  private static func videoCounters(_ peer: RTCPeerConnection) async -> (Int64, Int64)? {
+    await withCheckedContinuation { continuation in
+      peer.statistics { report in
+        let video = report.statistics.values.first {
+          $0.type == "inbound-rtp" && ($0.values["kind"] as? String) == "video"
+        }
+        guard let bytes = (video?.values["bytesReceived"] as? NSNumber)?.int64Value,
+              let frames = (video?.values["framesDecoded"] as? NSNumber)?.int64Value else {
+          continuation.resume(returning: nil)
+          return
+        }
+        continuation.resume(returning: (bytes, frames))
+      }
+    }
+  }
+
+  private func onHealth(_ event: VideoHealth.Event) {
+    let sharpest = home.isSharpestStream(stream, of: bell)
+    switch event {
+    case .bitrate:
+      NSLog("Doorbell Companion: video bitrate %ld kbps on %@", health.kbps, stream)
+      StreamSpeed.recordBitrate(stream, kbps: health.kbps)
+    case .smooth:
+      if sharpest { StreamSpeed.recordSmooth() }
+    case .stall:
+      NSLog("Doorbell Companion: video stalled on %@", stream)
+      if sharpest { StreamSpeed.recordStall() }
+      // Reopen frozen video while nobody is talking: Live View, or a ring not answered yet. The stall
+      // is remembered, so a sharp stream that froze reopens as the light one.
+      guard !answered, !stallRestartUsed else { return }
+      stallRestartUsed = true
+      mark("video_stall_restart")
+      resetConnection()
+      let chosen = home.stream(for: bell)
+      stream = chosen.camera
+      streamDataChannel = chosen.dataChannel
+      bell.talkback = chosen.talkback
+      reconnect()
+    }
   }
 
   func retry() {
@@ -526,6 +587,9 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     disconnectTimeout = nil
     snapshotTask?.cancel()
     snapshotTask = nil
+    healthTask?.cancel()
+    healthTask = nil
+    health = VideoHealth()
     socket?.close()
     dataChannel?.close()
     microphone?.isEnabled = false
@@ -589,6 +653,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
         self.connectionTimeout = nil
         self.status = localized("iosLive")
         self.mark("ice_connected")
+        self.watchVideoHealth(peerConnection)
       case .disconnected:
         self.disconnectTimeout = Task { [weak self] in
           try? await Task.sleep(nanoseconds: 2_000_000_000)

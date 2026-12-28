@@ -41,7 +41,7 @@ void main() {
 
     await tester.tap(tile);
     await tester.pumpAndSettle();
-    expect(find.text('The sharpest stream on Wi-Fi, the lightest on mobile data. A stream that can talk back comes first.'),
+    expect(find.text('Opens the light and the sharp stream together, shows the first that plays and switches to the sharp one as soon as it does.'),
         findsOneWidget);
     await tester.tap(find.text('Always the lightest'));
     await tester.pumpAndSettle();

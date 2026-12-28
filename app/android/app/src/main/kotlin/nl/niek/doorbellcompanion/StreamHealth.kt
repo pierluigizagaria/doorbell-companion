@@ -14,6 +14,12 @@ internal class FrameWatch(
 ) : VideoSink {
     @Volatile var pixels = 0
         private set
+    /** Whether the track has played steadily, as [onStable] reports. */
+    @Volatile var stable = false
+        private set
+    /** When the last frame arrived, in [android.os.SystemClock.elapsedRealtime] milliseconds. */
+    @Volatile var lastFrameAt = 0L
+        private set
     private var frames = 0
     private var firstAt = 0L
     private var reported = false
@@ -22,10 +28,12 @@ internal class FrameWatch(
         val width = frame.rotatedWidth
         val height = frame.rotatedHeight
         pixels = width * height
+        lastFrameAt = android.os.SystemClock.elapsedRealtime()
         val now = frame.timestampNs / 1_000_000
         if (frames++ == 0) firstAt = now
         if (!reported && frames >= minFrames && now - firstAt >= stableMs) {
             reported = true
+            stable = true
             onStable?.invoke(width, height)
         }
     }

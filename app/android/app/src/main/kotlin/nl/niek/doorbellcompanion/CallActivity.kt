@@ -998,6 +998,8 @@ class CallActivity : Activity() {
                     upgradeWatch = FrameWatch { width, height ->
                         runOnUiThread { promoteUpgrade(sharper, width * height) }
                     }.also(track::addSink)
+                    // Warmed up while ringing and already playing steadily: show it straight away.
+                    sharper.steadyPixels().takeIf { it > 0 }?.let { promoteUpgrade(sharper, it) }
                 }
             },
             audioListener = {},

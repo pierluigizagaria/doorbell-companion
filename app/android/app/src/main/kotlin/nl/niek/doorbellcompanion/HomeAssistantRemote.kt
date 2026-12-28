@@ -186,6 +186,17 @@ class HomeAssistantRemote(
     @Volatile private var status: (Status) -> Unit = {}
     @Volatile private var onMicState: (Boolean) -> Unit = {}
     @Volatile private var onSnapshot: (Bitmap) -> Unit = {}
+    @Volatile private var steadyWatch: FrameWatch? = null
+
+    /**
+     * The frame size of a video that already plays steadily, with its last frame under a second
+     * old, or 0. A sharper stream warmed up while ringing can then take over without waiting.
+     */
+    fun steadyPixels(): Int {
+        val watch = steadyWatch ?: return 0
+        val fresh = android.os.SystemClock.elapsedRealtime() - watch.lastFrameAt < 1_000
+        return if (watch.stable && fresh) watch.pixels else 0
+    }
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val timing = CallTiming.current
@@ -797,6 +808,10 @@ class HomeAssistantRemote(
                                         }
                                     }
                                     track.addSink(sink)
+                                    // Watched from the start, so a stream warmed up while ringing can be
+                                    // shown at once when the call screen opens.
+                                    steadyWatch?.let { old -> currentVideoTrack?.let { try { it.removeSink(old) } catch (_: Exception) {} } }
+                                    steadyWatch = FrameWatch().also(track::addSink)
                                     currentVideoTrack = track
                                     onVideo(track)
                                 }

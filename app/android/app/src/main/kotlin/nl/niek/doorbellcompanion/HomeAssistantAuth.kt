@@ -1317,6 +1317,8 @@ object HomeAssistantAuth {
         val sharpest = StreamChoice.pick(streams, doorbellCamera, twoWay, false, VideoQuality.AUTO)
         val plan = when (quality) {
             VideoQuality.LIGHT -> StreamPlan(lightest, null)
+            // Only the sharp stream: the light one would show first and look like the choice was ignored.
+            VideoQuality.HIGH -> StreamPlan(sharpest, null)
             else -> StreamPlan(lightest, sharpest.takeIf { it != lightest })
         }
         if (streams.size > 1) {

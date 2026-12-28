@@ -572,12 +572,15 @@ final class HomeAssistant {
     }
     let lightest = camera(light: true)
     let sharpest = camera(light: false)
-    let upgrade = quality == "light" || sharpest.camera == lightest.camera ? nil : sharpest
+    // "Always the sharpest" opens only the sharp stream: the light one would show first and look like
+    // the choice was ignored.
+    let first = quality == "high" ? sharpest : lightest
+    let upgrade = quality != "auto" || sharpest.camera == lightest.camera ? nil : sharpest
     if streams.count > 1 {
       NSLog("Doorbell Companion: streams for %@: %@ then %@ (quality=%@)", current.camera,
-            lightest.camera, upgrade?.camera ?? "none", quality)
+            first.camera, upgrade?.camera ?? "none", quality)
     }
-    return StreamPlan(first: lightest, upgrade: upgrade)
+    return StreamPlan(first: first, upgrade: upgrade)
   }
 
   /// Whether any doorbell has more than one stream to choose from.

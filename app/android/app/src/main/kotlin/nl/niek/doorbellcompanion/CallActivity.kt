@@ -231,8 +231,10 @@ class CallActivity : Activity() {
         }
         // Restarting the sink resizes the video and recenters it, so keep one that already follows this track.
         if (track != null && motion?.track === track) return
-        motion?.close()
-        motion = track?.let { MotionSink(it, remoteVideo) }
+        // A crop the user placed by hand stays put, also when a sharper stream takes over.
+        val manual = motion?.manual == true
+        motion?.close(recenter = !manual && track == null)
+        motion = track?.let { MotionSink(it, remoteVideo, manual) }
     }
 
     /** Shows the part of the frame on screen on the map, once there is video. */

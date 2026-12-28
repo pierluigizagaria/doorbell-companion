@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class MotionSink(
     val track: VideoTrack,
     private val video: VideoTextureView,
+    manual: Boolean = false,
 ) : VideoSink, Choreographer.FrameCallback {
     companion object {
         init { System.loadLibrary("motion") }
@@ -26,7 +27,14 @@ internal class MotionSink(
     )
 
     private val tracker = ByteBuffer.allocateDirect(stateSize())
-    private val focus = floatArrayOf(0.5f, 0.5f)
+    private val focus = floatArrayOf(0.5f, 0.5f, 0f)
+    private var subject = false
+    /**
+     * True once the user moved the crop by hand: it stays where they left it until, after the
+     * hold, there is a subject to follow. Nothing eases it back to the center on a timer.
+     */
+    var manual = manual
+        private set
     private val busy = AtomicBoolean()
     private var nextSample = 0L
     private var closed = false
@@ -41,8 +49,13 @@ internal class MotionSink(
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var heldUntil = 0L
     private val resume = Runnable {
-        if (closed) return@Runnable
-        // Glide from wherever the finger left the frame back to the subject.
+        if (closed || !subject) return@Runnable
+        followAgain()
+    }
+
+    /** Glides from wherever the finger left the frame to the subject. */
+    private fun followAgain() {
+        manual = false
         val (px, py) = video.pan
         pan[0] = px
         pan[1] = py
@@ -56,16 +69,21 @@ internal class MotionSink(
         track.addSink(this)
     }
 
-    fun close() {
+    /** Stops following; [recenter] glides an automatically placed crop back to the middle. */
+    fun close(recenter: Boolean = !manual) {
         closed = true
         track.removeSink(this)
         clock.removeFrameCallback(this)
         main.removeCallbacks(resume)
-        video.recenter()
+        if (recenter) video.recenter()
     }
 
-    /** Stops following while the user pans by hand, and resumes [ms] after the last drag. */
+    /**
+     * Stops following while the user pans by hand. [ms] after the last drag it follows again if
+     * there is a subject; otherwise the crop stays put until one appears.
+     */
     fun hold(ms: Long) {
+        manual = true
         heldUntil = SystemClock.uptimeMillis() + ms
         clock.removeFrameCallback(this)
         lastFrame = 0L
@@ -98,12 +116,18 @@ internal class MotionSink(
                 val ratio = frame.rotatedWidth.toFloat() / frame.rotatedHeight
                 val fx = focus[0]
                 val fy = focus[1]
+                val fs = focus[2] > 0f
                 video.post {
-                    if (closed || (aspect == ratio && x == fx && y == fy)) return@post
+                    if (closed || (aspect == ratio && x == fx && y == fy && subject == fs)) return@post
                     val animate = aspect == ratio
                     aspect = ratio
                     x = fx
                     y = fy
+                    subject = fs
+                    if (manual) {
+                        if (subject && SystemClock.uptimeMillis() >= heldUntil) followAgain()
+                        return@post
+                    }
                     position(animate)
                 }
             } catch (error: RuntimeException) {

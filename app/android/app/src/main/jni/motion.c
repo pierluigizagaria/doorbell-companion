@@ -27,5 +27,7 @@ Java_nl_niek_doorbellcompanion_MotionSink_sample(JNIEnv *env, jobject self, jobj
   if (!y || width <= 0 || height <= 0 || stride < width ||
       (*env)->GetDirectBufferCapacity(env, plane) < (jlong)(height - 1) * stride + width) return;
   motionSample(tracker, y, stride, width, height, rotation, ms);
-  (*env)->SetFloatArrayRegion(env, focus, 0, 2, (jfloat[]){tracker->x, tracker->y});
+  // The third value says whether a subject is being followed, rather than easing home.
+  (*env)->SetFloatArrayRegion(env, focus, 0, 3,
+                              (jfloat[]){tracker->x, tracker->y, tracker->tracked ? 1.f : 0.f});
 }

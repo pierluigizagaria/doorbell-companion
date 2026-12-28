@@ -1274,12 +1274,17 @@ final class CameraCallViewController: UIViewController, RTCVideoViewDelegate {
     muteButton.update(symbol: call.muted ? "mic.slash.fill" : "mic.fill",
                       title: call.muted ? localized("nativeUnmute") : localized("nativeMute"))
     if track !== call.video, let video, let old = track, let next = call.video, videoSize != .zero {
-      // A sharper stream of the same doorbell took over: keep the view and its last frame on screen.
-      stopMotion()
+      // A sharper stream of the same doorbell took over: keep the view, its last frame and the crop
+      // where they are, and let Follow motion carry on with the new stream.
       old.remove(video)
+      if let motion {
+        old.remove(motion)
+        next.add(motion)
+      }
       track = next
       next.add(video)
-      updateMotion()
+      // Restarting Follow motion would put the crop back in the middle.
+      if motion == nil { updateMotion() }
     } else if track !== call.video {
       detach()
       snapshot.isHidden = false

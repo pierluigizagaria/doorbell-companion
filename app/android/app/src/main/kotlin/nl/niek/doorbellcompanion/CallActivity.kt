@@ -244,11 +244,17 @@ class CallActivity : Activity() {
     }
 
     private fun updateMotion() {
-        motion?.close()
-        motion = null
-        if (fillScreen && firstFrameRendered && HomeAssistantAuth.prefs(this).getBoolean("followMotion", false)) {
-            motion = remoteTrack?.let { MotionSink(it, remoteVideo) }
+        val track = remoteTrack?.takeIf {
+            fillScreen && firstFrameRendered && HomeAssistantAuth.prefs(this).getBoolean("followMotion", false)
         }
+        // A sharper stream taking over keeps following from where the crop is; restarting would
+        // put it back in the middle.
+        if (track != null && motion != null) {
+            motion?.moveTo(track)
+            return
+        }
+        motion?.close()
+        motion = track?.let { MotionSink(it, remoteVideo) }
     }
 
     private fun iconFor(action: ActionInfo): Drawable? {

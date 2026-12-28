@@ -15,7 +15,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 
 /** A second sink only while filling the screen. Playback never waits for the detector. */
-internal class MotionSink(private val track: VideoTrack, private val video: SurfaceViewRenderer) :
+internal class MotionSink(private var track: VideoTrack, private val video: SurfaceViewRenderer) :
     VideoSink, Choreographer.FrameCallback {
     companion object {
         init { System.loadLibrary("motion") }
@@ -47,6 +47,14 @@ internal class MotionSink(private val track: VideoTrack, private val video: Surf
     init {
         viewport.addOnLayoutChangeListener(resize)
         track.addSink(this)
+    }
+
+    /** Follows [next] instead, such as a sharper stream taking over, keeping the crop in place. */
+    fun moveTo(next: VideoTrack) {
+        if (next === track) return
+        track.removeSink(this)
+        track = next
+        next.addSink(this)
     }
 
     fun close() {

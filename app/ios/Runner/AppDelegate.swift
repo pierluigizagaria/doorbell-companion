@@ -156,9 +156,16 @@ import UserNotifications
         result(nil)
         return
       }
+      // The last frame of the live video is what was really at the door; Home Assistant's
+      // snapshot of a battery doorbell is often old or half loaded.
+      if let (data, takenAt) = LiveFrame.saved(camera: camera) {
+        result(["bytes": FlutterStandardTypedData(bytes: data),
+                "takenAt": Int(takenAt.timeIntervalSince1970 * 1000)])
+        return
+      }
       Task {
         let data = try? await home.doorbellPreview(camera: camera)
-        result(data.map { FlutterStandardTypedData(bytes: $0) })
+        result(data.map { ["bytes": FlutterStandardTypedData(bytes: $0)] })
       }
     case "testCall":
       guard let bell = home.selectedDoorbell(camera: arguments["camera"] as? String) else {

@@ -346,12 +346,19 @@ class MainActivity : FlutterActivity() {
                 "getDoorbellPreview" -> {
                     val camera = call.argument<String>("camera").orEmpty()
                     HomeAssistantAuth.ioExecutor.execute {
-                        val bytes = try {
-                            HomeAssistantAuth.doorbellPreview(applicationContext, camera)
-                        } catch (_: Exception) {
-                            null
+                        // The last frame of the live video is what was really at the door; Home
+                        // Assistant's snapshot of a battery doorbell is often old or half loaded.
+                        val live = LiveFrame.saved(applicationContext, camera)
+                        val preview = if (live != null) {
+                            mapOf("bytes" to live.first, "takenAt" to live.second)
+                        } else {
+                            try {
+                                HomeAssistantAuth.doorbellPreview(applicationContext, camera)?.let { mapOf("bytes" to it) }
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
-                        main.post { if (!isDestroyed) result.success(bytes) }
+                        main.post { if (!isDestroyed) result.success(preview) }
                     }
                 }
 

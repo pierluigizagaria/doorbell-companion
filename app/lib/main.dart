@@ -266,7 +266,7 @@ class _Preview {
 
   // Resolve the same provider the card will paint. Keep the last good frame
   // and its timestamp until the replacement is decoded and ready to display.
-  Future<bool> update(Uint8List bytes) async {
+  Future<bool> update(Uint8List bytes, {DateTime? takenAt}) async {
     final image = ResizeImage(MemoryImage(bytes), width: 1024);
     final stream = image.resolve(ImageConfiguration.empty);
     final ready = Completer<bool>();
@@ -280,7 +280,7 @@ class _Preview {
     stream.addListener(listener);
     try {
       if (!await ready.future) return false;
-      snapshot = (image: image, fetchedAt: DateTime.now());
+      snapshot = (image: image, fetchedAt: takenAt ?? DateTime.now());
       return true;
     } finally {
       stream.removeListener(listener);
@@ -295,7 +295,11 @@ class DoorbellCompanionController extends ChangeNotifier {
   DoorbellCompanionController({this.onShowPreviews}) {
     _channel.setMethodCallHandler(_handleNativeCall);
     refreshStatus();
+    // Coming back from a call or a ring, show the frame it just saved.
+    _lifecycle = AppLifecycleListener(onResume: refreshPreviews);
   }
+
+  late final AppLifecycleListener _lifecycle;
 
   final VoidCallback? onShowPreviews;
   static const _channel = MethodChannel('doorbell_companion');
@@ -324,6 +328,7 @@ class DoorbellCompanionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _lifecycle.dispose();
     _previews.clear();
     _channel.setMethodCallHandler(null);
     super.dispose();
@@ -368,9 +373,19 @@ class DoorbellCompanionController extends ChangeNotifier {
   Future<void> _fetchPreview(String camera, _Preview preview) async {
     var updated = false;
     try {
-      final bytes = await _channel.invokeMethod<Uint8List>('getDoorbellPreview', {'camera': camera});
+      // A frame saved from the live video comes with the time it was taken.
+      final result = await _channel.invokeMethod<Object?>('getDoorbellPreview', {'camera': camera});
+      Uint8List? bytes;
+      DateTime? takenAt;
+      if (result is Uint8List) {
+        bytes = result;
+      } else if (result is Map) {
+        bytes = result['bytes'] as Uint8List?;
+        final ms = result['takenAt'];
+        if (ms is int) takenAt = DateTime.fromMillisecondsSinceEpoch(ms);
+      }
       if (bytes != null && bytes.isNotEmpty && _previews[camera] == preview) {
-        updated = await preview.update(bytes);
+        updated = await preview.update(bytes, takenAt: takenAt);
       }
     } on PlatformException {
       // A missed snapshot must not affect live viewing or call registration.

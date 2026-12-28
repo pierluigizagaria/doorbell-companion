@@ -143,6 +143,9 @@ final class DoorbellCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @pr
     var shared: SharedCall?
     var answered = false
     var snapshotData: Data?
+    /// The picture came from the live video, and how many pixels its frame had.
+    var snapshotLive = false
+    var snapshotPixels = 0
     var notificationTask: Task<Void, Never>?
   }
 
@@ -540,6 +543,9 @@ final class DoorbellCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @pr
       media.snapshotReady = { [weak self] data in
         self?.handleSnapshot(data, callID: id, doorbellName: bell.name)
       }
+      media.liveFrameReady = { [weak self] data, pixels in
+        self?.handleSnapshot(data, callID: id, doorbellName: bell.name, live: true, pixels: pixels)
+      }
       let shared = CallClaim(ringID: value["ring_id"] as? String, id: id).map { claim in
         SharedCall(home: home, camera: bell.camera, claim: claim) { [weak self] canJoin in
           self?.answeredElsewhere(id, canJoin: canJoin)
@@ -761,9 +767,14 @@ final class DoorbellCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @pr
 
   /// CallKit can't show images, so a ringing call also posts the doorbell snapshot as a notification.
   /// Answered or declined calls clear it; unanswered calls replace it with a "Missed doorbell" alert.
-  private func handleSnapshot(_ data: Data, callID: UUID, doorbellName: String) {
-    guard active?.id == callID, active?.answered == false else { return }
+  /// A frame from the live video beats Home Assistant's camera snapshot, and a sharper live frame
+  /// beats a lighter one.
+  private func handleSnapshot(_ data: Data, callID: UUID, doorbellName: String, live: Bool = false, pixels: Int = 0) {
+    guard let current = active, current.id == callID, !current.answered else { return }
+    if current.snapshotLive, !live || pixels < current.snapshotPixels { return }
     active?.snapshotData = data
+    active?.snapshotLive = live
+    active?.snapshotPixels = pixels
     let previousTask = active?.notificationTask
     active?.notificationTask = postDoorbellNotification(
       callID: callID,

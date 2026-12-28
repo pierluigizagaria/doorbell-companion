@@ -125,7 +125,12 @@ object HomeAssistantPrewarm {
     private val timeoutRunnable = Runnable { cancel() }
 
     @Synchronized
-    fun start(context: Context, cameraEntityId: String, ringSnapshotListener: ((Bitmap) -> Unit)? = null) {
+    fun start(
+        context: Context,
+        cameraEntityId: String,
+        ringSnapshotListener: ((Bitmap) -> Unit)? = null,
+        liveFrameListener: ((Bitmap) -> Unit)? = null,
+    ) {
         pending?.close()
         pendingUpgrade?.close()
         val app = context.applicationContext
@@ -135,6 +140,8 @@ object HomeAssistantPrewarm {
         )
         pending = remote
         pendingUpgrade = plan.upgrade?.let { HomeAssistantRemote(app, cameraEntityId, stream = it, loadsSnapshot = false) }
+        remote.liveFrameListener = liveFrameListener
+        pendingUpgrade?.liveFrameListener = liveFrameListener
         main.removeCallbacks(timeoutRunnable)
         main.postDelayed(timeoutRunnable, RingNotification.RING_TIMEOUT_MS)
         remote.connect()
@@ -197,6 +204,9 @@ class HomeAssistantRemote(
         val fresh = android.os.SystemClock.elapsedRealtime() - watch.lastFrameAt < 1_000
         return if (watch.stable && fresh) watch.pixels else 0
     }
+    /** Gets one picture taken from this connection's video once it plays, off the main thread. */
+    @Volatile var liveFrameListener: ((Bitmap) -> Unit)? = null
+    @Volatile private var frameGrab: FrameGrab? = null
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val timing = CallTiming.current
@@ -812,6 +822,15 @@ class HomeAssistantRemote(
                                     // shown at once when the call screen opens.
                                     steadyWatch?.let { old -> currentVideoTrack?.let { try { it.removeSink(old) } catch (_: Exception) {} } }
                                     steadyWatch = FrameWatch().also(track::addSink)
+                                    // Keep a picture of what is at the door from the video itself: the
+                                    // next view starts from it, and a ring's notification shows it.
+                                    val grab = FrameGrab { bitmap ->
+                                        if (closed) return@FrameGrab
+                                        LiveFrame.save(context, cameraEntityId, bitmap)
+                                        liveFrameListener?.invoke(bitmap)
+                                    }
+                                    track.addSink(grab)
+                                    frameGrab = grab
                                     currentVideoTrack = track
                                     onVideo(track)
                                 }
@@ -1117,6 +1136,9 @@ class HomeAssistantRemote(
         main.removeCallbacks(healthCheck)
         latestSnapshot = null
         ringSnapshotListener = null
+        liveFrameListener = null
+        frameGrab?.let { grab -> currentVideoTrack?.let { track -> try { track.removeSink(grab) } catch (_: Exception) {} } }
+        frameGrab = null
         cancelSnapshotCalls()
         releaseWifiLock()
         try {

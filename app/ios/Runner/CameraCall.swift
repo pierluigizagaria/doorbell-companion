@@ -71,6 +71,11 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   var didChange: (() -> Void)?
   /// Called once with the bytes of the first snapshot that loads and decodes.
   var snapshotReady: ((Data) -> Void)?
+  /// Called with a JPEG taken from the live video once it plays, and the frame's pixel count.
+  var liveFrameReady: ((Data, Int) -> Void)?
+  private var frameGrab: FrameGrab?
+  /// The preview is the last frame of the live video rather than Home Assistant's snapshot.
+  private var showingLastFrame = false
 
   static func warmUp() {
     DispatchQueue.global(qos: .utility).async {
@@ -192,6 +197,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
   private func openCompanion(_ camera: StreamCamera, mustBeSharper: Bool) {
     let child = CameraCall(bell: bell, home: home, stream: camera, companion: true)
     companion = child
+    child.liveFrameReady = { [weak self] data, pixels in self?.liveFrameReady?(data, pixels) }
     companionMustBeSharper = mustBeSharper
     child.onStall = { [weak self, weak child] in
       guard let self, let child, self.companion === child else { return }
@@ -413,6 +419,14 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     let tokenTask = Task { [home] in try await home.accessToken() }
     defer { tokenTask.cancel() }
 
+    // The last frame of the live video, from an earlier view or this ring, is fresher and sharper
+    // than Home Assistant's camera snapshot, so it is the preview until the video plays.
+    if !offScreen, snapshot == nil, !firstFrameLogged, let last = LiveFrame.load(camera: bell.camera) {
+      snapshot = last
+      showingLastFrame = true
+      mark("last_frame")
+      didChange?()
+    }
     snapshotTask = Task { [weak self] in
       guard let self, let token = try? await tokenTask.value, !Task.isCancelled else { return }
       let data = await withTaskGroup(of: Data?.self, returning: Data?.self) { group in
@@ -433,7 +447,7 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
       let ready = snapshotReady
       snapshotReady = nil
       ready?(data)
-      guard !firstFrameLogged else { return }
+      guard !firstFrameLogged, !showingLastFrame else { return }
       snapshot = image
       mark("snapshot_ready")
       didChange?()
@@ -755,6 +769,8 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     remoteAudio = nil
     acceptsAudio = false
     canMute = false
+    if let frameGrab { frameGrab.track?.remove(frameGrab) }
+    frameGrab = nil
     video = nil
     firstFrameLogged = false
   }
@@ -787,6 +803,16 @@ final class CameraCall: NSObject, RTCPeerConnectionDelegate {
     Task { @MainActor [weak self] in
       guard let self, self.connection === peerConnection else { return }
       self.video = track
+      // Keep a picture of what is at the door from the video itself: the next view starts from it,
+      // and a ring's notifications show it.
+      if let old = self.frameGrab { old.track?.remove(old) }
+      let grab = FrameGrab(track: track) { [weak self] data, pixels in
+        guard let self else { return }
+        LiveFrame.save(data, camera: self.bell.camera)
+        self.liveFrameReady?(data, pixels)
+      }
+      self.frameGrab = grab
+      track.add(grab)
       if !self.offScreen, self.takenOver == nil {
         if let old = self.shownFrames { old.track?.remove(old) }
         let counter = FrameCounter(track: track)
@@ -1468,5 +1494,109 @@ final class FrameCounter: NSObject, RTCVideoRenderer, @unchecked Sendable {
     lock.unlock()
     guard stable, let onStable else { return }
     Task { @MainActor in onStable(pixels) }
+  }
+}
+
+/// Pictures taken from the live video itself. A doorbell's camera snapshot in Home Assistant is
+/// often old or half loaded; a frame that just played is what was really at the door.
+enum LiveFrame {
+  private static let context = CIContext()
+
+  private static func url(camera: String) -> URL? {
+    let name = String(camera.map { $0.isLetter || $0.isNumber || "_.-".contains($0) ? $0 : "_" })
+    return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("frames", isDirectory: true).appendingPathComponent(name + ".jpg")
+  }
+
+  /// The last frame saved for `camera`, from any earlier view or ring.
+  static func load(camera: String) -> UIImage? {
+    guard let url = url(camera: camera), let data = try? Data(contentsOf: url) else { return nil }
+    return UIImage(data: data)
+  }
+
+  static func save(_ data: Data, camera: String) {
+    guard let url = url(camera: camera) else { return }
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+  }
+
+  /// A JPEG of `frame`, upright and at most 1280 points wide.
+  static func jpeg(_ frame: RTCVideoFrame) -> Data? {
+    let image: CIImage
+    if let buffer = frame.buffer as? RTCCVPixelBuffer {
+      image = CIImage(cvPixelBuffer: buffer.pixelBuffer).cropped(
+        to: CGRect(x: CGFloat(buffer.cropX), y: CGFloat(buffer.cropY),
+                   width: CGFloat(buffer.cropWidth), height: CGFloat(buffer.cropHeight)))
+    } else {
+      guard let rgb = rgbImage(frame.buffer.toI420()) else { return nil }
+      image = rgb
+    }
+    let orientation: CGImagePropertyOrientation
+    switch frame.rotation {
+    case ._90: orientation = .right
+    case ._180: orientation = .down
+    case ._270: orientation = .left
+    default: orientation = .up
+    }
+    var upright = image.oriented(orientation)
+    upright = upright.transformed(by: CGAffineTransform(translationX: -upright.extent.minX, y: -upright.extent.minY))
+    let scale = min(1, 1280 / max(1, upright.extent.width))
+    if scale < 1 { upright = upright.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+    return context.jpegRepresentation(of: upright, colorSpace: space, options: [quality: 0.85])
+  }
+
+  private static func rgbImage(_ buffer: RTCI420BufferProtocol) -> CIImage? {
+    let width = Int(buffer.width)
+    let height = Int(buffer.height)
+    guard width > 0, height > 0 else { return nil }
+    var pixels = [UInt8](repeating: 255, count: width * height * 4)
+    for row in 0..<height {
+      for col in 0..<width {
+        let y = Int(buffer.dataY[row * Int(buffer.strideY) + col]) - 16
+        let u = Int(buffer.dataU[(row / 2) * Int(buffer.strideU) + col / 2]) - 128
+        let v = Int(buffer.dataV[(row / 2) * Int(buffer.strideV) + col / 2]) - 128
+        let c = 1192 * max(0, y)
+        let index = (row * width + col) * 4
+        pixels[index] = UInt8(max(0, min(255, (c + 1634 * v) >> 10)))
+        pixels[index + 1] = UInt8(max(0, min(255, (c - 833 * v - 400 * u) >> 10)))
+        pixels[index + 2] = UInt8(max(0, min(255, (c + 2066 * u) >> 10)))
+      }
+    }
+    return CIImage(bitmapData: Data(pixels), bytesPerRow: width * 4,
+                   size: CGSize(width: width, height: height), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+  }
+}
+
+/// Takes one picture from a video track once it plays, skipping the first frames, which can still
+/// be grey or half drawn while the decoder settles.
+final class FrameGrab: NSObject, RTCVideoRenderer, @unchecked Sendable {
+  weak var track: RTCVideoTrack?
+  private let onPicture: @MainActor (Data, Int) -> Void
+  private let lock = NSLock()
+  private var frames = 0
+  private var taken = false
+
+  init(track: RTCVideoTrack, onPicture: @escaping @MainActor (Data, Int) -> Void) {
+    self.track = track
+    self.onPicture = onPicture
+  }
+
+  func setSize(_ size: CGSize) {}
+
+  func renderFrame(_ frame: RTCVideoFrame?) {
+    guard let frame else { return }
+    lock.lock()
+    frames += 1
+    let take = !taken && frames > 5
+    if take { taken = true }
+    lock.unlock()
+    guard take else { return }
+    let pixels = Int(frame.width) * Int(frame.height)
+    DispatchQueue.global(qos: .utility).async { [onPicture] in
+      guard let data = LiveFrame.jpeg(frame) else { return }
+      Task { @MainActor in onPicture(data, pixels) }
+    }
   }
 }

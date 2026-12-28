@@ -104,6 +104,8 @@ object RingNotification {
     private lateinit var activeDoorbellName: String
     private var activeCameraEntityId: String? = null
     private var activeSnapshot: Bitmap? = null
+    private var activeSnapshotLive = false
+    private var activeSnapshotPixels = 0
     private var activeCallActivity: WeakReference<CallActivity>? = null
     private var activeCallActivityRingId: Long = 0L
     private var ringTimeoutRunnable: Runnable? = null
@@ -168,6 +170,8 @@ object RingNotification {
             activeDoorbellName = doorbellName
             activeCameraEntityId = cameraEntityId
             activeSnapshot = null
+            activeSnapshotLive = false
+            activeSnapshotPixels = 0
             existingActivity = activeCallActivity?.get()
             if (existingActivity != null) {
                 activeCallActivityRingId = ringId
@@ -189,30 +193,42 @@ object RingNotification {
         } catch (e: RuntimeException) {
             Log.w("DoorbellCompanion", "Unable to start ringtone service", e)
             cameraEntityId?.let {
-                HomeAssistantPrewarm.start(context, it) { snapshot ->
-                    recordSnapshot(ringId, snapshot)
-                }
+                HomeAssistantPrewarm.start(
+                    context, it,
+                    ringSnapshotListener = { snapshot -> recordSnapshot(ringId, snapshot) },
+                    liveFrameListener = { frame -> recordSnapshot(ringId, frame, live = true) },
+                )
             }
             context.getSystemService(NotificationManager::class.java)
                 .notify(ID, build(context, false, doorbellName, cameraEntityId, ringId = ringId))
         }
     }
 
-    fun recordSnapshot(ringId: Long, snapshot: Bitmap) {
+    /**
+     * Keeps a picture of this ring for the missed-call notification. A frame from the live video
+     * ([live]) beats Home Assistant's camera snapshot, and a sharper live frame beats a lighter one.
+     */
+    fun recordSnapshot(ringId: Long, snapshot: Bitmap, live: Boolean = false) {
         if (ringId == 0L || !isRingActive(ringId)) return
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            HomeAssistantAuth.ioExecutor.execute { storeScaledSnapshot(ringId, snapshot) }
+            HomeAssistantAuth.ioExecutor.execute { storeScaledSnapshot(ringId, snapshot, live) }
         } else {
-            storeScaledSnapshot(ringId, snapshot)
+            storeScaledSnapshot(ringId, snapshot, live)
         }
     }
 
-    private fun storeScaledSnapshot(ringId: Long, snapshot: Bitmap) {
+    private fun storeScaledSnapshot(ringId: Long, snapshot: Bitmap, live: Boolean) {
         if (!isRingActive(ringId)) return
+        val pixels = snapshot.width * snapshot.height
+        synchronized(this) {
+            if (activeSnapshotLive && (!live || pixels < activeSnapshotPixels)) return
+        }
         val scaled = scaleForNotification(snapshot, BIG_PICTURE_MAX_PX)
         synchronized(this) {
-            if (activeRingId == ringId) {
+            if (activeRingId == ringId && !(activeSnapshotLive && (!live || pixels < activeSnapshotPixels))) {
                 activeSnapshot = scaled
+                activeSnapshotLive = live
+                activeSnapshotPixels = pixels
             }
         }
     }
@@ -259,6 +275,8 @@ object RingNotification {
         activeRingId = 0L
         activeCameraEntityId = null
         activeSnapshot = null
+        activeSnapshotLive = false
+        activeSnapshotPixels = 0
     }
 
     private fun stopRingingUi(context: Context, cancelPrewarm: Boolean) {
@@ -594,8 +612,11 @@ class RingtoneService : Service() {
         val notification = RingNotification.build(this, true, doorbellName, cameraEntityId, ringId = ringId)
         ringingStartId = startId
         if (cameraEntityId != null && !RingNotification.hasAttachedActivityFor(cameraEntityId)) {
-            HomeAssistantPrewarm.start(this, cameraEntityId) { snapshot ->
-                RingNotification.recordSnapshot(ringId, snapshot)
+            // A frame from the live video replaces Home Assistant's snapshot as soon as it plays.
+            val liveShown = java.util.concurrent.atomic.AtomicBoolean()
+            fun showPicture(snapshot: Bitmap, live: Boolean) {
+                RingNotification.recordSnapshot(ringId, snapshot, live)
+                if (live) liveShown.set(true) else if (liveShown.get()) return
                 val thumbnail = ThumbnailUtils.extractThumbnail(
                     snapshot,
                     RingNotification.THUMBNAIL_SIZE_PX,
@@ -617,6 +638,11 @@ class RingtoneService : Service() {
                     manager.notify(RingNotification.ID, updated)
                 }
             }
+            HomeAssistantPrewarm.start(
+                this, cameraEntityId,
+                ringSnapshotListener = { snapshot -> showPicture(snapshot, live = false) },
+                liveFrameListener = { frame -> showPicture(frame, live = true) },
+            )
         }
         startForeground(RingNotification.ID, notification)
 

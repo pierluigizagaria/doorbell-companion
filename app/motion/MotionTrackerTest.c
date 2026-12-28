@@ -99,18 +99,19 @@ int main(void) {
     for (int i = 0; i < 20; i++) sample(&t, rotation, 16, 24, 72, 40);
     assert(t.x == held);
     sample(&t, rotation, 16, 24, 72, 40);
-    assert(t.x > held && t.x < 0.5f);
+    assert(t.x == held && !t.tracked); // quiet: no subject, but no drift to the middle
     for (int i = 0; i < 20; i++) sample(&t, rotation, 16, 24, 72, 40);
-    assert(t.x == 0.5f && t.y == 0.5f);
+    assert(t.x == held);
     for (int i = 0; i < 5; i++) sample(&t, rotation, 100 + 8 * i, 24, 72, 40);
     assert(t.x > 0.75f);
     sample(&t, (rotation + 90) % 360, 132, 24, 72, 40);
     assert(t.x == 0.5f && t.y == 0.5f);
     for (int i = 0; i < 4; i++) sample(&t, rotation, 12 * i, 24, 40, 40);
     assert(t.x < 0.3f && t.y > 0.55f && t.y < 0.7f);
+    float gapX = t.x, gapY = t.y;
     uint8_t blank[160 * 120] = {0};
     motionSample(&t, blank, 160, 160, 120, rotation, t.sampled + 1500); // playback gap
-    assert(t.x == 0.5f && t.y == 0.5f);
+    assert(t.x == gapX && t.y == gapY && !t.tracked);
   }
   puts("Motion tracker tests passed");
 }

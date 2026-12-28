@@ -105,11 +105,13 @@ static inline void motionSample(MotionTracker *state, const uint8_t *luma, int s
     }
   }
 
-  int reset = !state->sampled || state->rotation != rotation || ms - state->sampled > 1000;
+  int fresh = !state->sampled || state->rotation != rotation;
+  int reset = fresh || ms - state->sampled > 1000;
   state->rotation = rotation;
   state->sampled = ms;
   if (reset) {
-    state->x = state->y = 0.5f;
+    // A new stream or orientation starts in the middle; a pause in playback keeps the crop.
+    if (fresh) state->x = state->y = 0.5f;
     state->candidateX = 0;
     state->previousDX = state->priorDX = 0;
     state->tracked = 0;
@@ -165,20 +167,16 @@ static inline void motionSample(MotionTracker *state, const uint8_t *luma, int s
   }
 
   // Require two consistent observations before acquiring or changing subjects.
-  // Hold on a visitor who stops moving. Ease home after four quiet seconds.
+  // Hold on a visitor who stops moving, and stay there once nothing moves: the crop
+  // only follows motion, it never drifts back to the middle on its own.
   if (cx && state->candidateX && fabsf(cx - state->candidateX) < 0.22f &&
       fabsf(cy - state->candidateY) < 0.25f) {
     motionFollow(state, cx, cy, ms);
   } else {
     state->previousDX = state->priorDX = 0;
   }
-  if (ms - state->tracked > 4000) {
-    state->tracked = 0;
-    state->x += (0.5f - state->x) * 0.25f;
-    state->y += (0.5f - state->y) * 0.25f;
-    if (fabsf(state->x - 0.5f) < 0.005f) state->x = 0.5f;
-    if (fabsf(state->y - 0.5f) < 0.005f) state->y = 0.5f;
-  }
+  // After four quiet seconds there is no subject any more; the crop stays where it is.
+  if (state->tracked && ms - state->tracked > 4000) state->tracked = 0;
   state->candidateX = cx;
   state->candidateY = cy;
 }

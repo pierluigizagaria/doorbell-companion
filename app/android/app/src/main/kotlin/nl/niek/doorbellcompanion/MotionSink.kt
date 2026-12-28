@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** A second sink only while filling the screen. Playback never waits for the detector. */
 internal class MotionSink(
-    val track: VideoTrack,
+    track: VideoTrack,
     private val video: VideoTextureView,
     manual: Boolean = false,
 ) : VideoSink, Choreographer.FrameCallback {
@@ -65,8 +65,22 @@ internal class MotionSink(
         position(animate = true)
     }
 
+    var track = track
+        private set
+
     init {
         track.addSink(this)
+    }
+
+    /**
+     * Follows [next] instead, such as a sharper stream of the same camera taking over. The crop,
+     * the subject and a position the user chose all carry over, so the picture doesn't jump.
+     */
+    fun moveTo(next: VideoTrack) {
+        if (closed || next === track) return
+        track.removeSink(this)
+        track = next
+        next.addSink(this)
     }
 
     /** Stops following; [recenter] glides an automatically placed crop back to the middle. */

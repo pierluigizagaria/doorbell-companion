@@ -230,11 +230,15 @@ class CallActivity : Activity() {
             fillScreen && firstFrameRendered && HomeAssistantAuth.prefs(this).getBoolean("followMotion", false)
         }
         // Restarting the sink resizes the video and recenters it, so keep one that already follows this track.
-        if (track != null && motion?.track === track) return
-        // A crop the user placed by hand stays put, also when a sharper stream takes over.
-        val manual = motion?.manual == true
-        motion?.close(recenter = !manual && track == null)
-        motion = track?.let { MotionSink(it, remoteVideo, manual) }
+        val current = motion
+        if (track != null && current != null) {
+            // A sharper stream taking over keeps the crop where it was, by hand or following.
+            current.moveTo(track)
+            return
+        }
+        // A crop the user placed by hand stays put when following stops.
+        current?.close(recenter = !current.manual)
+        motion = track?.let { MotionSink(it, remoteVideo) }
     }
 
     /** Shows the part of the frame on screen on the map, once there is video. */

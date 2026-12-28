@@ -31,6 +31,17 @@ internal object LiveFrame {
         }
     }
 
+    /** The saved JPEG for [doorbellCamera] and when it was taken, or null when there is none. */
+    fun saved(context: Context, doorbellCamera: String): Pair<ByteArray, Long>? {
+        val file = file(context, doorbellCamera)
+        if (!file.isFile) return null
+        return try {
+            file.readBytes() to file.lastModified()
+        } catch (error: Exception) {
+            null
+        }
+    }
+
     fun save(context: Context, doorbellCamera: String, bitmap: Bitmap) {
         val file = file(context, doorbellCamera)
         try {

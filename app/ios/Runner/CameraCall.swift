@@ -1717,6 +1717,13 @@ enum LiveFrame {
     return UIImage(data: data)
   }
 
+  /// The saved JPEG for `camera` and when it was taken, or nil when there is none.
+  static func saved(camera: String) -> (Data, Date)? {
+    guard let url = url(camera: camera), let data = try? Data(contentsOf: url) else { return nil }
+    let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    return (data, date ?? Date())
+  }
+
   static func save(_ data: Data, camera: String) {
     guard let url = url(camera: camera) else { return }
     try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -740,10 +740,12 @@ class CallActivity : Activity() {
                 marginEnd = 16.dp()
             },
         )
-        // The badge and the crop map sit on the doorbell name's line, whatever the insets and the
-        // map's size.
+        // The badge and the crop map are centered on the doorbell name's capital letters (its first
+        // line), whatever the insets and the map's size.
+        val capBounds = android.graphics.Rect()
         val alignTopRow = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val line = topOverlay.top + title.top + title.height / 2f
+            title.paint.getTextBounds("H", 0, 1, capBounds)
+            val line = topOverlay.top + title.top + title.baseline + capBounds.top / 2f
             for (side in listOf(resolutionBadge, cropIndicator)) {
                 side.translationY = line - side.top - side.height / 2f
             }

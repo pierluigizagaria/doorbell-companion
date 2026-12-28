@@ -218,6 +218,8 @@ class CallActivity : Activity() {
     private var cameraStatus = ""
     private var cameraLive = false
     private lateinit var resolutionBadge: TextView
+    /** The preview is the last frame of the live video rather than Home Assistant's snapshot. */
+    private var showingLastFrame = false
     /** How the answered call sounds, as reported by the camera connection. */
     private var audioStatus: HomeAssistantRemote.Status? = null
 
@@ -883,6 +885,7 @@ class CallActivity : Activity() {
         activeCameraEntityId = ""
         refreshActions()
         if (::resolutionBadge.isInitialized) resolutionBadge.visibility = View.GONE
+        showingLastFrame = false
         snapshotView.visibility = View.GONE
         snapshotView.setImageDrawable(null)
         closeCameraConnection()
@@ -966,6 +969,7 @@ class CallActivity : Activity() {
         }
         haRemote = connection
         fun isCurrent() = !isDestroyed && !isFinishing && haRemote === connection
+        showLastFrame(entityId, connection)
 
         remoteVideo.init(WebRtcEngine.egl.eglBaseContext)
         // EglRenderer can report a first frame before queuing the draw.
@@ -1069,6 +1073,8 @@ class CallActivity : Activity() {
             snapshotListener = { bitmap ->
                 runOnUiThread {
                     if (!isCurrent()) return@runOnUiThread
+                    // The last frame of the live video beats Home Assistant's camera snapshot.
+                    if (showingLastFrame) return@runOnUiThread
                     snapshotView.setImageBitmap(bitmap)
                     if (!firstFrameRendered) {
                         val ms = SystemClock.elapsedRealtime() - callStart
@@ -1085,6 +1091,32 @@ class CallActivity : Activity() {
                 null
             },
         )
+        ringFrameListener()?.let { connection.liveFrameListener = it }
+    }
+
+    /** While ringing, frames from the live video become the missed-call picture. */
+    private fun ringFrameListener(): ((android.graphics.Bitmap) -> Unit)? {
+        val ring = ringId.takeIf { it != 0L && !answered } ?: return null
+        return { frame -> RingNotification.recordSnapshot(ring, frame, live = true) }
+    }
+
+    /**
+     * Shows the last frame of the live video saved for [doorbellCamera], from an earlier view or this
+     * ring, until the video plays: it is fresher and sharper than Home Assistant's camera snapshot.
+     */
+    private fun showLastFrame(doorbellCamera: String, connection: HomeAssistantRemote) {
+        val context = applicationContext
+        HomeAssistantAuth.ioExecutor.execute {
+            val frame = LiveFrame.load(context, doorbellCamera) ?: return@execute
+            runOnUiThread {
+                if (isDestroyed || isFinishing || haRemote !== connection || firstFrameRendered) return@runOnUiThread
+                showingLastFrame = true
+                snapshotView.setImageBitmap(frame)
+                snapshotView.visibility = View.VISIBLE
+                Log.i("DoorbellCompanion", "Last frame after ${SystemClock.elapsedRealtime() - callStart} ms")
+                setStatus(getString(R.string.androidConnectingVideo))
+            }
+        }
     }
 
     /**
@@ -1093,6 +1125,7 @@ class CallActivity : Activity() {
      */
     private fun startUpgrade(sharper: HomeAssistantRemote, connect: Boolean, requireSharper: Boolean = true) {
         upgrade = sharper
+        ringFrameListener()?.let { sharper.liveFrameListener = it }
         upgradeMustBeSharper = requireSharper
         sharper.onVideoStall = { if (upgrade === sharper) dropUpgrade("stalled") }
         sharper.attachListeners(
